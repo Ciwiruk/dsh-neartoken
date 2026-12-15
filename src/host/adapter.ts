@@ -30,7 +30,7 @@ import type { NearTokenSessionPreferences } from './session-preference.ts'
 import { effortLabel, modelDescription } from './model-labels.ts'
 import type { ModalitySources, ReasoningSources } from './model-caps.ts'
 import { translateGuidance } from './anti-degrade.ts'
-import { isGemini4, isGptModel, isServiceTier, serviceTierFields } from '../protocol.ts'
+import { isGemini4, isGptModel, isServiceTier, serviceTierFields, type ChildRoute } from '../protocol.ts'
 import { RESPONSES_STATELESS, wireFor } from './protocol-router.ts'
 import { decodeRoute } from './route-id.ts'
 import { postJson } from './request-body.ts'
@@ -165,6 +165,8 @@ export interface NearTokenDeps {
    * site reads as its own default.
    */
   serviceTiers?: () => NearTokenSessionPreferences | undefined
+  /** Strict local child policy. Ordinary conversations return undefined. */
+  childRoute?: (sessionId: string | undefined, model: string) => Promise<ChildRoute | undefined>
 }
 
 
@@ -299,6 +301,7 @@ export class NearTokenAdapter extends LlmAdapter {
     // The session travels as a header too, so a sticky-session rule can pin the
     // conversation to one upstream channel.
     const sessionId = sessionKeyOf(options)
+    const child = await this.deps.childRoute?.(sessionId, options.model)
     const preferences = this.deps.groups?.()
     await preferences?.ensureLoaded()
     // An id that still names a group outranks the stored choice; otherwise the
@@ -312,12 +315,25 @@ export class NearTokenAdapter extends LlmAdapter {
     // chose one sends exactly the body this adapter always sent.
     const tierStore = this.deps.serviceTiers?.()
     await tierStore?.ensureLoaded()
-    const storedTier = tierStore?.peek(sessionId)
+    const storedTier = child?.tier ?? tierStore?.peek(sessionId)
     const tierFields = isGptModel(model) && isServiceTier(storedTier) ? serviceTierFields(storedTier) : {}
     // The offering this request routes to: the conversation's own choice by
     // reference, then by name, and the catalog's first offering once that group
     // is gone — the same order the menu and the caption state.
-    const route = resolveOffering(routes.filter(entry => entry.model === model), choice)?.route
+    const offerings = routes.filter(entry => entry.model === model)
+    // Child billing decisions must never use the ordinary name/first fallback.
+    const route = child === undefined ? resolveOffering(offerings, choice)?.route
+      : offerings.find(entry => entry.groupRef === child.groupRef)
+    if (child !== undefined) {
+      if (child.model !== model || !route?.groupRef || (inlineGroup !== undefined && inlineGroup !== route.group)) {
+        throw new Error(`NearToken: child route unavailable for ${model}; check subagent defaults`)
+      }
+      const declared = this.deps.modelOverride(model)?.reasoning
+      const fallback = reasoningOf({ reported: route.reasoning, declared })?.defaultEffort
+      if ((options.reasoningEffort ?? '') !== child.effort && !(child.effort === '' && options.reasoningEffort === fallback)) {
+        throw new Error(`NearToken: child reasoning effort does not match the approved route for ${model}`)
+      }
+    }
     const groupRef = route?.groupRef
     // What the site declared for this route wins over the model's family name,
     // and a route it declared stateful continues the turn it stored.

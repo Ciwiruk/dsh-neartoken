@@ -56,6 +56,8 @@ export interface NearTokenSessionPreferencesDeps {
   file?: string
   /** Reports a failed read or write without failing the request that caused it. */
   logger?: { warn?: (message: string, error?: unknown) => void }
+  /** Most conversations this table keeps; defaults to {@link MAX_SESSIONS}. */
+  maxSessions?: number
 }
 
 /**
@@ -198,9 +200,12 @@ export class NearTokenSessionPreferences {
     await this.persist()
   }
 
-  /** Drop the least recently chosen rows past {@link MAX_SESSIONS}. */
+  /** Drop the least recently chosen rows past the table's limit. */
   private evict(): void {
-    const excess = this.entries.size - MAX_SESSIONS
+    const limit = this.deps.maxSessions !== undefined && Number.isFinite(this.deps.maxSessions)
+      ? Math.max(1, Math.trunc(this.deps.maxSessions))
+      : MAX_SESSIONS
+    const excess = this.entries.size - limit
     if (excess <= 0) return
     const oldest = [...this.entries.values()].sort((left, right) => left.at - right.at)
     for (const stale of oldest.slice(0, excess)) this.entries.delete(stale.session)

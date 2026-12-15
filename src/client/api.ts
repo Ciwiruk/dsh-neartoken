@@ -6,7 +6,7 @@
  */
 import {
   AUTHORIZE_PATH, CANCEL_PATH, GROUP_PATH, GUARD_PATH, IMAGES_PATH, LINK_PATH, LOGOUT_PATH, MODELS_PATH, OPEN_PATH,
-  PRIVACY_PATH, REFRESH_PATH, SERVICE_TIER_PATH, STATUS_PATH, TOPUP_PATH, USAGE_PATH,
+  PRIVACY_PATH, REFRESH_PATH, SERVICE_TIER_PATH, STATUS_PATH, SUBAGENTS_PATH, TOPUP_PATH, USAGE_PATH,
 } from '../protocol.ts'
 import { adoptPrivacyState } from './privacy.ts'
 import type {
@@ -15,6 +15,7 @@ import type {
   NearTokenModelsPatch, NearTokenModelsState,
   NearTokenPrivacyPatch, NearTokenPrivacyState, NearTokenStatus, NearTokenTopupInfo, NearTokenUsageRange, NearTokenUsageState,
   NearTokenServiceTierPatch, NearTokenServiceTierState,
+  SubagentCatalog, SubagentSettings,
 } from '../protocol.ts'
 
 /**
@@ -41,6 +42,8 @@ export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 
 /** What the section calls. */
 export interface NearTokenApi {
+  subagents(): Promise<SubagentCatalog>
+  saveSubagents(settings: SubagentSettings): Promise<SubagentCatalog>
   /** Read the key state, the account card, and any authorization in progress. */
   status(): Promise<NearTokenStatus>
   /**
@@ -231,6 +234,14 @@ export function createNearTokenApi(fetcher: Fetch = (input, init) => fetch(input
     },
     async signOut() {
       await post<unknown>(LOGOUT_PATH)
+    },
+    async subagents() {
+      return jsonOf<SubagentCatalog>(await fetcher(SUBAGENTS_PATH, { headers: { accept: 'application/json' } }))
+    },
+    async saveSubagents(settings) {
+      return jsonOf<SubagentCatalog>(await fetcher(SUBAGENTS_PATH, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(settings),
+      }))
     },
     async models() {
       return await jsonOf<NearTokenModelsState>(await fetcher(MODELS_PATH, { headers: { accept: 'application/json' } }))

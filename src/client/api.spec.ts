@@ -6,6 +6,23 @@
 import { describe, expect, it } from 'vitest'
 import { createNearTokenApi } from './api.ts'
 
+describe('subagent settings', () => {
+  it('reads the catalog and posts the complete settings, accepting the refreshed catalog', async () => {
+    const settings = { enabled: true, models: {} }
+    const calls: [string, string, unknown][] = []
+    const api = createNearTokenApi(async (path, init) => {
+      calls.push([path, init?.method ?? 'GET', init?.body])
+      return Response.json({ settings: { ...settings, enabled: init?.method === 'POST' }, models: [] })
+    })
+    expect((await api.subagents()).settings.enabled).toBe(false)
+    expect(await api.saveSubagents(settings)).toEqual({ settings, models: [] })
+    expect(calls).toEqual([
+      ['/neartoken/subagents', 'GET', undefined],
+      ['/neartoken/subagents', 'POST', JSON.stringify(settings)],
+    ])
+  })
+})
+
 /**
  * @param body - the refusal body to answer.
  * @param status - the refusal status.

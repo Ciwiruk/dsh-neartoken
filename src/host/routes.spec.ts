@@ -11,17 +11,26 @@ import { describe, expect, it } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
-  AUTHORIZE_PATH, GUARD_PATH, IMAGES_PATH, LINK_PATH, MODELS_PATH, OPEN_PATH, REFRESH_PATH, STATUS_PATH, TOPUP_PATH,
+  AUTHORIZE_PATH, GUARD_PATH, IMAGES_PATH, LINK_PATH, MODELS_PATH, OPEN_PATH, REFRESH_PATH, STATUS_PATH, SUBAGENTS_PATH,
+  TOPUP_PATH,
   SERVICE_TIER_PATH, USAGE_PATH,
 } from '../protocol.ts'
 import type {
   NearTokenGuardState, NearTokenImagesState, NearTokenLinkPatch, NearTokenLinkState, NearTokenModelsState,
   NearTokenPrivacyState, NearTokenServiceTierPatch, NearTokenStatus, NearTokenUsageState,
+  SubagentCatalog,
 } from '../protocol.ts'
 import { registerNearTokenRoutes } from './routes.ts'
 import { NearTokenTopupError, type NearTokenTopupInfo } from './topup.ts'
 import type { NearTokenAccount } from './account.ts'
 import type { NearTokenRouteDeps } from './routes.ts'
+
+const childRoutes = {
+  subagents: async (): Promise<SubagentCatalog> => ({
+    models: [], settings: { enabled: false, models: {} },
+  }),
+  saveSubagents: async () => undefined,
+}
 
 /** The catalog the state route answers. */
 const STATE: NearTokenModelsState = {
@@ -134,6 +143,7 @@ function routesOver(deps: Partial<NearTokenRouteDeps> = {}): {
     },
   } as unknown as Context
   registerNearTokenRoutes(ctx, {
+    ...childRoutes,
     account: {} as NearTokenAccount,
     onDisconnect: () => {},
     models: async () => STATE,
@@ -508,6 +518,7 @@ describe('the same-origin fence', () => {
     } as unknown as Context
     const saves: { enabled: readonly string[]; meta: unknown }[] = []
     registerNearTokenRoutes(ctx, {
+      ...childRoutes,
       account: {} as NearTokenAccount,
       onDisconnect: () => {},
       models: async () => STATE,
@@ -565,6 +576,37 @@ describe('the models route body', () => {
     const { status } = await answer(MODELS_PATH, request('POST', JSON.stringify({ enabled: ['glm-5.3'] })))
     expect(status).toBe(200)
     expect(saves).toEqual([{ enabled: ['glm-5.3'], meta: undefined }])
+  })
+})
+
+describe('the subagent settings route', () => {
+  it('returns the live catalog on GET and after a successful POST', async () => {
+    const catalog = await childRoutes.subagents()
+    const settings = { ...catalog.settings, enabled: true }
+    const { answer } = routesOver({
+      subagents: async () => catalog,
+      saveSubagents: async body => {
+        expect(body).toEqual(settings)
+        catalog.settings = settings
+        return undefined
+      },
+    })
+    const before = await answer(SUBAGENTS_PATH, request('GET'))
+    expect(JSON.parse(before.body)).toEqual(catalog)
+    const after = await answer(SUBAGENTS_PATH, request('POST', JSON.stringify(settings)))
+    expect(after.status).toBe(200)
+    expect(JSON.parse(after.body)).toEqual({ models: [], settings })
+    expect((await answer(SUBAGENTS_PATH, request('DELETE'))).status).toBe(405)
+  })
+
+  it('distinguishes a refused policy from a failed profile write', async () => {
+    const post = () => request('POST', JSON.stringify({ enabled: true, models: {} }))
+    const refused = routesOver({ saveSubagents: async () => ({ message: 'unknown group' }) })
+    const { status, body } = await refused.answer(SUBAGENTS_PATH, post())
+    expect(status).toBe(400)
+    expect(JSON.parse(body).message).toBe('unknown group')
+    const failed = routesOver({ saveSubagents: async () => { throw new Error('profile unavailable') } })
+    expect((await failed.answer(SUBAGENTS_PATH, post())).status).toBe(500)
   })
 })
 
@@ -839,6 +881,7 @@ describe('the fence against a Host carrying connection.authentication', () => {
       },
     })
     registerNearTokenRoutes(root, {
+      ...childRoutes,
       account: {} as NearTokenAccount,
       onDisconnect: () => {},
       models: async () => STATE,

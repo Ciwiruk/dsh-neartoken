@@ -13,9 +13,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   AUTHORIZE_PATH, CANCEL_PATH, GROUP_PATH, GUARD_PATH, IMAGES_PATH, LINK_PATH, LOGOUT_PATH, MODELS_PATH, OPEN_PATH,
-  PRIVACY_PATH,
-  REFRESH_PATH, SERVICE_TIER_PATH, STATUS_PATH, TOPUP_PATH, USAGE_PATH, isEndpointAddress, isServiceTier,
-  isUsageRange,
+  PRIVACY_PATH, REFRESH_PATH, SERVICE_TIER_PATH, STATUS_PATH, SUBAGENTS_PATH, TOPUP_PATH, USAGE_PATH, isEndpointAddress,
+  isServiceTier, isUsageRange,
 } from '../protocol.ts'
 import { NearTokenTopupError, type NearTokenTopupInfo, type NearTokenTopupOrder } from './topup.ts'
 import { normalizeAffiliateCode } from '../affiliate.ts'
@@ -23,6 +22,7 @@ import type {
   NearTokenGroupPatch, NearTokenGroupState, NearTokenGuardState, NearTokenImagesState, NearTokenLinkPatch,
   NearTokenLinkState, NearTokenModelMeta, NearTokenServiceTierPatch, NearTokenServiceTierState,
   NearTokenModelsState, NearTokenPrivacyPatch, NearTokenPrivacyState, NearTokenUsageRange, NearTokenUsageState,
+  SubagentCatalog,
 } from '../protocol.ts'
 import type { NearTokenAccount } from './account.ts'
 import type { JsonObject } from './new-api.ts'
@@ -53,6 +53,9 @@ export interface NearTokenRouteDeps {
   openInBrowser: (address: string) => Promise<void>
   /** The site's catalog beside the stored whitelist. */
   models: () => Promise<NearTokenModelsState>
+  /** Read the current policy and available routes; successful writes return a fresh read. */
+  subagents: () => Promise<SubagentCatalog>
+  saveSubagents: (settings: unknown) => Promise<{ message: string } | undefined>
   /**
    * Persist a whitelist, and the meta overrides when the save names them.
    * @param enabled - model names to keep visible; an empty list restores the whole catalog.
@@ -339,6 +342,23 @@ export function registerNearTokenRoutes(ctx: Context, deps: NearTokenRouteDeps):
     // it, so the page keeps the list it had.
     await deps.saveModels(enabled, meta)
     sendJson(res, 200, { ok: true })
+  })
+
+  mount(SUBAGENTS_PATH, async (req, res) => {
+    if (rejected(trust, req, res)) return
+    if (req.method === 'POST') {
+      const body = await readJsonObject(req, res, MAX_WHITELIST_BODY_BYTES)
+      if (body === undefined) return
+      const refusal = await deps.saveSubagents(body)
+      if (refusal) {
+        sendJson(res, 400, { code: 'bad-request', message: refusal.message })
+        return
+      }
+    } else if (req.method !== 'GET') {
+      sendMethodNotAllowed(res, 'GET, POST')
+      return
+    }
+    sendJson(res, 200, await deps.subagents())
   })
 
   // The image-generation setting: which picture models the generate_image tool

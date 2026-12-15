@@ -307,20 +307,43 @@ export function effortFor(variant: ChatVariant | undefined, previous: string | u
 export function resolveOffering(
   offerings: readonly NearTokenRoute[], choice: GroupChoice | undefined,
 ): OfferingMatch | undefined {
-  const first = offerings[0]
+  const chosen = pickGroup(offerings, route => route.group, route => route.groupRef, choice)
+  return chosen && { route: chosen.item, reason: chosen.reason }
+}
+
+/**
+ * Resolve a stored group choice against one model's catalog groups using the
+ * exact rule regular conversations use (ref, then legacy name, then catalog
+ * order). Subagent inheritance calls this so a same-model child is charged to
+ * the group its parent is actually routing to.
+ * @param groups - one model's groups, in catalog order.
+ * @param choice - the parent conversation's stored choice, if any.
+ * @returns the chosen group's stable reference.
+ */
+export function resolveGroupRef(
+  groups: readonly { readonly ref: string; readonly name: string }[], choice: GroupChoice | undefined,
+): string | undefined {
+  return pickGroup(groups, group => group.name, group => group.ref, choice)?.item.ref
+}
+
+function pickGroup<T>(
+  items: readonly T[], nameOf: (item: T) => string, refOf: (item: T) => string | undefined,
+  choice: GroupChoice | undefined,
+): { item: T; reason: OfferingReason } | undefined {
+  const first = items[0]
   if (first === undefined) return undefined
-  if (choice === undefined) return { route: first, reason: 'first' }
+  if (choice === undefined) return { item: first, reason: 'first' }
   if (choice.ref !== undefined) {
-    const byRef = offerings.find(route => route.groupRef !== undefined && route.groupRef === choice.ref)
-    if (byRef !== undefined) return { route: byRef, reason: 'ref' }
+    const byRef = items.find(item => refOf(item) !== undefined && refOf(item) === choice.ref)
+    if (byRef !== undefined) return { item: byRef, reason: 'ref' }
   }
-  const byName = offerings.find(route => route.group === choice.value)
-  if (byName !== undefined) return { route: byName, reason: 'group' }
-  // The chosen group is gone. The catalog's first offering is the group the
-  // menu states and the caption describes (see stableCatalogOrder), so a
+  const byName = items.find(item => nameOf(item) === choice.value)
+  if (byName !== undefined) return { item: byName, reason: 'group' }
+  // The chosen group is gone. The catalog's first item is the group the menu
+  // states and the caption describes (see stableCatalogOrder), so a
   // conversation falls to the first group that is still on sale rather than to
   // a guess at what its old group's tier used to mean.
-  return { route: first, reason: 'first' }
+  return { item: first, reason: 'first' }
 }
 /** Vendor spellings the picker keeps verbatim instead of capitalizing the first letter. */
 const BRAND_SPELLING: Readonly<Record<string, string>> = {
