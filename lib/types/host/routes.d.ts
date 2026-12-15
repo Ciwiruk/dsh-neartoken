@@ -12,7 +12,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { type NearTokenTopupInfo, type NearTokenTopupOrder } from './topup.ts';
-import type { NearTokenGroupPatch, NearTokenGroupState, NearTokenGuardState, NearTokenImagesState, NearTokenLinkPatch, NearTokenLinkState, NearTokenModelMeta, NearTokenServiceTierPatch, NearTokenServiceTierState, NearTokenModelsState, NearTokenPrivacyPatch, NearTokenPrivacyState, NearTokenUsageRange, NearTokenUsageState } from '../protocol.ts';
+import type { NearTokenGroupPatch, NearTokenGroupState, NearTokenGuardState, NearTokenImagesState, NearTokenLinkPatch, NearTokenLinkState, NearTokenModelMeta, NearTokenServiceTierPatch, NearTokenServiceTierState, NearTokenModelsState, NearTokenPrivacyPatch, NearTokenPrivacyState, NearTokenUsageRange, NearTokenUsageState, SubagentCatalog } from '../protocol.ts';
 import type { NearTokenAccount } from './account.ts';
 import type { JsonObject } from './new-api.ts';
 /** What the routes need from the plugin. */
@@ -28,6 +28,11 @@ export interface NearTokenRouteDeps {
     openInBrowser: (address: string) => Promise<void>;
     /** The site's catalog beside the stored whitelist. */
     models: () => Promise<NearTokenModelsState>;
+    /** Read the current policy and available routes; successful writes return a fresh read. */
+    subagents: () => Promise<SubagentCatalog>;
+    saveSubagents: (settings: unknown) => Promise<{
+        message: string;
+    } | undefined>;
     /**
      * Persist a whitelist, and the meta overrides when the save names them.
      * @param enabled - model names to keep visible; an empty list restores the whole catalog.

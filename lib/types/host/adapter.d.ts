@@ -2,6 +2,7 @@ import { LlmAdapter } from '@deepseek-ai/dsh-llm';
 import type { GenerateOptions, LlmModelInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm';
 import type { NearTokenRoute } from './pricing.ts';
 import type { NearTokenSessionPreferences } from './session-preference.ts';
+import { type ChildRoute } from '../protocol.ts';
 import type { ImageRequestPolicy } from './wire-images.ts';
 import type { ImageSource } from './wire-images.ts';
 import type { PrivacyService } from './privacy/service.ts';
@@ -64,6 +65,8 @@ export interface NearTokenDeps {
      * site reads as its own default.
      */
     serviceTiers?: () => NearTokenSessionPreferences | undefined;
+    /** Strict local child policy. Ordinary conversations return undefined. */
+    childRoute?: (sessionId: string | undefined, model: string) => Promise<ChildRoute | undefined>;
 }
 /** The NearToken provider adapter. */
 export declare class NearTokenAdapter extends LlmAdapter {
