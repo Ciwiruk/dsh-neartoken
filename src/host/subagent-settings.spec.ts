@@ -31,6 +31,13 @@ describe('NearToken subagent preferences', () => {
     expect(buildChildCatalog(settings, routes, [], {}, undefined).models.every(item => !item.dshAllowed)).toBe(true)
   })
 
+  it('drops retired stored keys before returning settings the editor will save back', () => {
+    const legacy = { ...settings, allowAgentSelection: true } as SubagentSettings
+    const refreshed = buildChildCatalog(legacy, routes, ['gpt-a'], {}, undefined)
+    expect(refreshed.settings).toEqual(settings)
+    expect(refreshed.settings).not.toHaveProperty('allowAgentSelection')
+  })
+
   it('persists only the policy, not the transient DSH permissions or catalog', async () => {
     const update = vi.fn(async () => {})
     expect(await saveChildSettings(catalog, settings, { update }, 'entry')).toBeUndefined()

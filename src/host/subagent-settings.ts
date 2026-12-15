@@ -55,7 +55,9 @@ export function buildChildCatalog(
     if (!groupRef || entry.groups.some(group => group.ref === groupRef)) continue
     entry.groups.push({ ref: groupRef, name: route.group, ratio: ratioOf(route.description) ?? 1 })
   }
-  return { settings, models: [...models.values()] }
+  // Drop retired stored keys before the editor can echo them back to validation.
+  const current: SubagentSettings = { enabled: settings.enabled, models: settings.models }
+  return { settings: current, models: [...models.values()] }
 }
 
 /**
