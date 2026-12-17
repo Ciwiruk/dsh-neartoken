@@ -9,7 +9,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { SubagentCatalog, SubagentRule } from '../protocol.ts'
 import { currentChildRequest } from './subagent-handoff.ts'
-import { registerSubagentTools } from './subagent-tools.ts'
+import { registerSubagentTools, renderSubagentGuidance } from './subagent-tools.ts'
 
 interface CatalogOptions {
   enabled?: boolean
@@ -468,5 +468,80 @@ describe('NearToken subagent tools', () => {
       description: 'd', prompt: 'p', model: '', group: '', reasoning_effort: '',
     }, makeExec(parentAgent('gpt-a'), selectableNative))).resolves.toBe('started subagent child')
     expect(nestedArguments(h.execute)).toEqual({ description: 'd', prompt: 'p' })
+  })
+
+  it('renders live routing guidance with the exact group refs, ratios, and allowed efforts', () => {
+    const catalog = makeCatalog({
+      'deepseek-flash': makeRule({
+        selectable: true, groupRef: '#15', effort: 'max',
+        groups: ['#15', '#38'], efforts: ['max', 'high'],
+      }),
+    })
+    catalog.models = [{
+      model: 'deepseek-flash', efforts: ['max', 'high'], dshAllowed: true,
+      groups: [
+        { ref: '#15', name: '[满血][官Key] DeepSeek', ratio: 0.65 },
+        { ref: '#16', name: '[低价] DeepSeek', ratio: 0.28 },
+        { ref: '#38', name: '[低价][满血] DeepSeek 1214', ratio: 0.5 },
+      ],
+    }]
+    const guide = renderSubagentGuidance(catalog)
+    expect(guide).toContain('# NearToken subagent routing')
+    expect(guide).toContain('await tools.subagent({')
+    expect(guide).toContain('provider: "neartoken"')
+    expect(guide).toContain('`group`')
+    expect(guide).toContain('ratio')
+    expect(guide).toContain('- `deepseek-flash`')
+    expect(guide).toContain('defaults: group "#15", service_tier "default", reasoning_effort "max"')
+    expect(guide).toContain('`#15` (ratio 0.65, "[满血][官Key] DeepSeek")')
+    expect(guide).toContain('`#38` (ratio 0.5, "[低价][满血] DeepSeek 1214")')
+    expect(guide).toContain('reasoning_effort `max`, `high`')
+    expect(guide).not.toContain('#16')
+    expect(guide).not.toContain('[低价] DeepSeek"')
+  })
+
+  it('omits disabled, unselectable, and DSH-restricted routes from guidance', () => {
+    const catalog = makeCatalog({
+      'gpt-a': makeRule({ selectable: false }),
+      'gpt-b': makeRule({ selectable: true, groupRef: '#5' }),
+      'glm-5': makeRule({ selectable: true, groupRef: '#3' }),
+    }, { dshB: false })
+    const guide = renderSubagentGuidance(catalog)
+    expect(guide).toContain('- `glm-5`')
+    expect(guide).not.toContain('gpt-a')
+    expect(guide).not.toContain('gpt-b')
+    expect(guide).toContain('allowed overrides: none; use the defaults')
+    expect(guide).toContain('reasoning_effort (adapter default)')
+    expect(renderSubagentGuidance(makeCatalog({}, { enabled: false }))).toBe('')
+    const none = renderSubagentGuidance(makeCatalog({ 'gpt-a': makeRule({ selectable: false }) }))
+    expect(none).toContain('No NearToken child route is currently authorized')
+  })
+
+  it('lists only the permitted GPT service tiers and reasoning efforts', () => {
+    const catalog = makeCatalog({
+      'gpt-b': makeRule({
+        selectable: true, groupRef: '#5', tier: 'fast', groups: ['#5'],
+        tiers: ['fast', 'ultrafast'], efforts: ['low'],
+      }),
+    })
+    const guide = renderSubagentGuidance(catalog)
+    expect(guide).toContain('service_tier `fast`, `ultrafast`')
+    expect(guide).toContain('reasoning_effort `low`')
+    expect(guide).not.toContain('`medium`')
+  })
+
+  it('names the allowed refs, ratios, tiers, and efforts when rejecting overrides', async () => {
+    const c = makeCatalog({
+      'gpt-a': makeRule({
+        selectable: false, sameModel: 'inherit', groupRef: '#9', tier: 'default', effort: '',
+        groups: ['#2'], tiers: ['fast'], efforts: ['high'],
+      }),
+    })
+    const h = setup(c)
+    const exec = makeExec(parentAgent('gpt-a'), selectableNative)
+    await expect(h.spawnTool.execute({ description: 'd', prompt: 'p', group: '#9' }, exec)).rejects.toThrow(/#2 \(ratio 2\)/)
+    await expect(h.spawnTool.execute({ description: 'd', prompt: 'p', service_tier: 'ultrafast' }, exec)).rejects.toThrow(/Allowed service tiers: fast/)
+    await expect(h.spawnTool.execute({ description: 'd', prompt: 'p', reasoning_effort: 'low' }, exec)).rejects.toThrow(/Allowed reasoning efforts: high/)
+    expect(h.execute).not.toHaveBeenCalled()
   })
 })

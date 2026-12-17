@@ -30,8 +30,8 @@ import type { PrivacySettings } from './host/privacy/service.ts'
 import { PRIVACY_NOTICE } from './host/privacy/notice.ts'
 import { NearTokenSessionPreferences } from './host/session-preference.ts'
 import { buildChildCatalog, saveChildSettings, type ModelSelectionPolicy } from './host/subagent-settings.ts'
-import { observeSubagentActivations, registerSubagentRuntime, unavailableChildGuard } from './host/subagent-runtime.ts'
-import { registerSubagentTools } from './host/subagent-tools.ts'
+import { observeSubagentActivations, recordedChildRoute, registerSubagentRuntime, unavailableChildGuard } from './host/subagent-runtime.ts'
+import { registerSubagentTools, renderSubagentGuidance } from './host/subagent-tools.ts'
 import { NearTokenProvider } from './host/provider-mount.ts'
 import { decodeRoute } from './host/route-id.ts'
 import { groupOffers } from './host/model-labels.ts'
@@ -666,13 +666,44 @@ export function apply(ctx: Context, config: Options): void {
     serviceTiers: () => tiers,
     childRoute: (sessionId, model) => resolveSubagentRoute(sessionId, model),
   })
+  let latestSubagentCatalog: SubagentCatalog | undefined
+  let refreshingSubagentGuidance = false
   const subagentCatalog = async (): Promise<SubagentCatalog> => {
     const routes = await provider.catalog()
-    return buildChildCatalog(
+    const catalog = buildChildCatalog(
       config.subagents.get(), routes, config.enabledModels.get(), config.modelOverrides,
       ctx.get('subagentModelSelection') as ModelSelectionPolicy | undefined,
     )
+    latestSubagentCatalog = catalog
+    return catalog
   }
+  // Refresh the routing table without making a prompt assembly wait on the
+  // pricing/account lookup. The next assembly sees the updated choices; while
+  // signed out, disabled, or still loading the section stays out of the prompt.
+  const refreshSubagentGuidance = (): void => {
+    if (!subagentRuntimeReady || !config.subagents.get().enabled || refreshingSubagentGuidance) return
+    refreshingSubagentGuidance = true
+    void subagentCatalog().catch((error: unknown) => {
+      ctx.logger.warn('neartoken: could not refresh subagent routing guidance', error)
+    }).finally(() => {
+      refreshingSubagentGuidance = false
+    })
+  }
+  // The routing tools can be filtered out by a restrictive tool surface. The
+  // native subagent tool remains visible, so its NearToken calling convention
+  // and the currently authorized choices travel in the prompt itself.
+  ctx.inject(['systemPrompt'], (promptCtx) => {
+    promptCtx.effect(() => promptCtx.systemPrompt.section({
+      name: 'neartoken:subagent-routing',
+      order: promptCtx.systemPrompt.getSectionOrder('TOOL_SUBAGENT') + 10,
+      text: () => {
+        if (!subagentRuntimeReady || !config.subagents.get().enabled) return ''
+        refreshSubagentGuidance()
+        return latestSubagentCatalog === undefined ? '' : renderSubagentGuidance(latestSubagentCatalog)
+      },
+      interpolate: false,
+    }), 'neartoken: subagent routing guidance')
+  })
   // The whitelist lives in this plugin's own profile entry, so a save is an
   // ordinary Settings write: it persists in the profile patch and the Loader
   // commits the volatile field into this already-running fiber.
@@ -754,9 +785,30 @@ export function apply(ctx: Context, config: Options): void {
     const bare = decodeRoute(model).model
     const offerings = (await provider.catalog()).filter(route => route.model === bare)
     const { groups, ratios } = groupOffers(offerings)
-    // The same rule the request path uses, so the group this page states is the
-    // group the next request reaches: the stored choice by reference, then by
-    // name, then the catalog's first offering once that group is gone.
+    // A subagent's group is fixed by its approved child route, not by the
+    // ordinary per-conversation preference. Report that route so the child's
+    // own window names the group it actually used instead of the parent-session
+    // fallback. The snapshot is read-only here and remains valid after the
+    // child has finished; the dispatch guard still revalidates it separately.
+    await childSnapshots.ensureLoaded()
+    const child = recordedChildRoute(childSnapshots.peek(session))
+    if (child !== undefined && child.model === bare) {
+      const offering = offerings.find(route => route.groupRef === child.groupRef)
+      if (offering !== undefined) {
+        return {
+          session,
+          model: bare,
+          group: offering.group,
+          chosen: true,
+          groups,
+          ratios,
+        }
+      }
+    }
+    // The same rule the ordinary request path uses, so the group this page
+    // states is the group the next request reaches: the stored choice by
+    // reference, then by name, then the catalog's first offering once that
+    // group is gone.
     const stored = preferences.peekChoice(session)
     const match = resolveOffering(offerings, stored)
     return {
@@ -798,7 +850,12 @@ export function apply(ctx: Context, config: Options): void {
    */
   const serviceTierState = async (session: string, model: string): Promise<NearTokenServiceTierState> => {
     const bare = decodeRoute(model).model
-    const stored = tiers.peek(session)
+    // The adapter sends a child's approved tier ahead of any ordinary session
+    // preference, so the menu reads the same source as the request path. Like
+    // the group above, a finished child's window keeps naming what it used.
+    await childSnapshots.ensureLoaded()
+    const child = recordedChildRoute(childSnapshots.peek(session))
+    const stored = child !== undefined && child.model === bare ? child.tier : tiers.peek(session)
     const usable = isGptModel(bare) && isServiceTier(stored)
     return {
       session,
@@ -944,6 +1001,8 @@ export function apply(ctx: Context, config: Options): void {
     const sync = (): void => {
       const settings = config.subagents.get()
       if (subagentRuntimeReady && settings.enabled) {
+        latestSubagentCatalog = undefined
+        refreshSubagentGuidance()
         if (registered !== undefined) return
         registered = toolCtx.effect(
           () => registerSubagentTools(toolCtx, { catalog: subagentCatalog }),

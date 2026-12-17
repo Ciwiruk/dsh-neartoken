@@ -68,6 +68,24 @@ function restore(raw: string | undefined): Snapshot | undefined {
   return snapshot as Snapshot
 }
 
+/**
+ * The route a persisted child snapshot recorded, for read-only display such as
+ * the model menu. Unlike the dispatch guard this neither revalidates against
+ * live permissions nor requires the child to still be active: it answers what
+ * the approved snapshot says, so a child's own window can show the group and
+ * tier it actually used. Invalid snapshots stay invisible instead of failing
+ * the menu.
+ * @param raw - the stored snapshot text from the child-route table.
+ * @returns the recorded child route, or undefined when none is usable.
+ */
+export function recordedChildRoute(raw: string | undefined): ChildRoute | undefined {
+  try {
+    return restore(raw)?.route
+  } catch {
+    return undefined
+  }
+}
+
 function checked(catalog: SubagentCatalog, saved: Snapshot): ChildRoute {
   const { route, parent, overrides, explicitModel } = saved
   const resolved = resolveChildRoute(catalog, route.model, parent, overrides, explicitModel)
@@ -156,17 +174,26 @@ export function unavailableChildGuard(deps: {
  */
 export function registerSubagentRuntime(ctx: Context, deps: RuntimeDeps) {
   const active = new WeakMap<Agent, Snapshot>()
-  const native = new AsyncLocalStorage<{ parent: string; explicit: boolean; effort?: string }>()
+  const native = new AsyncLocalStorage<{ parent: string; explicit: boolean; effort?: string; groupRef?: string; tier?: string }>()
   // An omitted route may come from the user's DSH default, not an autonomous model selection.
   ctx.on('tools/execute', (exec, next) => {
     if (!deps.settings().enabled || !exec.agent || !isDelegationDefinition(exec.definition)) return next()
-    const args = exec.arguments as { model?: string; provider?: string; reasoning_effort?: string } | undefined
+    // Native DSH schemas do not declare NearToken's routing fields, but tool
+    // arguments reach this hook before dispatch. Read the same override names
+    // as `neartoken_subagent` so a generic delegation can pick an allowed group,
+    // service tier or effort without going through the NearToken wrapper.
+    const args = exec.arguments as {
+      model?: string; provider?: string; reasoning_effort?: string; group?: string; groupRef?: string; service_tier?: string
+    } | undefined
     // Match DSH: optional route fields sent as empty strings are omitted.
     const hasText = (value: unknown): value is string => typeof value === 'string' && value !== ''
+    const group = hasText(args?.group) ? args.group : hasText(args?.groupRef) ? args.groupRef : undefined
     return native.run({
       parent: exec.agent.id,
       explicit: hasText(args?.model) || hasText(args?.provider),
       effort: hasText(args?.reasoning_effort) ? args.reasoning_effort : undefined,
+      groupRef: group,
+      tier: hasText(args?.service_tier) ? args.service_tier : undefined,
     }, next)
   })
 
@@ -226,7 +253,13 @@ export function registerSubagentRuntime(ctx: Context, deps: RuntimeDeps) {
     const overrides = { ...request?.overrides }
     // Only an explicitly supplied native argument is an override. DSH copies
     // the parent's effort into same-model children on its own; that inherited
-    // value is never authorization to pick an effort.
+    // value is never authorization to pick an effort. Group and service tier
+    // overrides go through the same permission check as the wrapper's.
+    if (direct?.groupRef !== undefined && overrides.groupRef === undefined) overrides.groupRef = direct.groupRef
+    if (direct?.tier !== undefined && overrides.tier === undefined) {
+      if (!isServiceTier(direct.tier)) reject(`Invalid service tier "${direct.tier}".`)
+      overrides.tier = direct.tier
+    }
     if (direct?.effort !== undefined && overrides.effort === undefined) overrides.effort = direct.effort
     const route = resolveChildRoute(catalog, model, parent, overrides, explicitModel)
     if (route.effort !== (reasoningEffort ?? '')) {

@@ -51,6 +51,68 @@ function optionsFor(catalog: SubagentCatalog, parentModel: string | undefined, c
   })
 }
 
+function codeList(values: readonly string[]): string {
+  return values.length === 0 ? 'none' : values.map(value => `\`${value}\``).join(', ')
+}
+
+/**
+ * Render the live NearToken delegation guide placed in the system prompt.
+ *
+ * The guide deliberately travels in the prompt rather than only in the two
+ * routing tools: profiles may filter inherited tools, but the native
+ * `subagent` tool stays visible and accepts NearToken's additional routing
+ * fields. Listing the permitted groups with their price ratios here lets an
+ * agent turn a request such as "0.5 pricing" into the exact group ref without
+ * inspecting source files or calling the public pricing endpoint.
+ *
+ * @param catalog - the live policy and choices built from the pricing catalog.
+ * @returns markdown guidance, or an empty string while routing is disabled.
+ */
+export function renderSubagentGuidance(catalog: SubagentCatalog): string {
+  if (!catalog.settings.enabled) return ''
+  const routes = optionsFor(catalog, undefined, true).filter(option => option.selectable)
+  const lines = [
+    '# NearToken subagent routing',
+    '',
+    'Call the native `subagent` tool with `provider: "neartoken"` and one of the models below. Inside a PTC `run_code` program this is `await tools.subagent({...})`. NearToken also accepts `group` (a billing-group ref such as `"#38"`) and `service_tier` as additional routing arguments even though the native schema does not declare them; `reasoning_effort` is the native field.',
+    'When `neartoken_subagent` is available it accepts the same `model`, `group`, `service_tier`, and `reasoning_effort` values directly.',
+    'A requested price or multiplier is not a group ref: match it to the group with that `ratio` below and pass that group’s `ref` as `group`. Omit optional fields to use the defaults. These live rules are sufficient; do not inspect plugin source, profile files, or a pricing API to construct the call.',
+    '',
+    'Call shape (use only the fields allowed for the chosen model, with values from its lists):',
+    '```ts',
+    'await tools.subagent({',
+    '  description: "<short task label>",',
+    '  prompt: "<complete task and context for the child>",',
+    '  provider: "neartoken",',
+    '  model: "<model id>",',
+    '  group: "<allowed group ref>",',
+    '  reasoning_effort: "<allowed reasoning effort>",',
+    '})',
+    '```',
+    'A successful call returns `started subagent <name>`; the completion notice is delivered automatically.',
+    '',
+  ]
+  if (routes.length === 0) {
+    lines.push('No NearToken child route is currently authorized for explicit selection.')
+    return lines.join('\n')
+  }
+  lines.push('Authorized NearToken child routes:')
+  for (const route of routes) {
+    if (typeof route.defaults === 'string') continue
+    const effort = route.defaults.reasoning_effort === '' ? '(adapter default)' : JSON.stringify(route.defaults.reasoning_effort)
+    lines.push(`- \`${route.model}\``)
+    lines.push(`  - defaults: group ${JSON.stringify(route.defaults.group)}, service_tier ${JSON.stringify(route.defaults.service_tier)}, reasoning_effort ${effort}`)
+    const overrides: string[] = []
+    if (route.groups.length > 0) {
+      overrides.push(`group ${route.groups.map(group => `\`${group.ref}\` (ratio ${group.ratio}, ${JSON.stringify(group.name)})`).join('; ')}`)
+    }
+    if (route.service_tiers.length > 0) overrides.push(`service_tier ${codeList(route.service_tiers)}`)
+    if (route.reasoning_efforts.length > 0) overrides.push(`reasoning_effort ${codeList(route.reasoning_efforts)}`)
+    lines.push(`  - allowed overrides: ${overrides.length === 0 ? 'none; use the defaults' : overrides.join('; ')}`)
+  }
+  return lines.join('\n')
+}
+
 /**
  * Check the same scoped delegation definition and step that DSH will dispatch.
  *
@@ -102,7 +164,7 @@ async function choices(ctx: Context, deps: ToolDeps, exec: ToolRunContext) {
 export function registerSubagentTools(ctx: Context, deps: ToolDeps): () => void {
   const options = ctx.tools.register(defineTool({
     name: 'neartoken_subagent_options', host: 'independent',
-    description: 'List usable NearToken child models, or inspect one model’s allowed overrides. For a non-selectable parent omit model.',
+    description: 'Inspect NearToken child routes before delegating. With no model: usable models. With model: its defaults and permitted overrides, including billing group refs with their price ratios. For a non-selectable parent omit model.',
     parameters: { model: { type: 'string', description: 'Exact model ID for details.' } },
     output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
     isConcurrencySafe: () => true,
@@ -110,21 +172,23 @@ export function registerSubagentTools(ctx: Context, deps: ToolDeps): () => void 
       const { options } = await choices(ctx, deps, exec)
       const requestedModel = hasText(args.model) ? args.model : undefined
       const entry = options.find(item => item.model === requestedModel)
-      if (requestedModel !== undefined && !entry) throw new Error('NearToken: model unavailable for delegation.')
+      if (requestedModel !== undefined && !entry) {
+        throw new Error(`NearToken: model "${requestedModel}" unavailable for delegation. Call neartoken_subagent_options with no arguments to list usable models.`)
+      }
       return JSON.stringify(entry ?? options.map(({ model, selectable, parent }) => ({ model, selectable, parent })))
     },
   }))
   const spawn = ctx.tools.register(defineTool({
     name: 'neartoken_subagent', host: 'independent',
-    description: 'Delegate a self-contained task with permitted NearToken overrides. Check neartoken_subagent_options first. Returns the started child name.',
+    description: 'Delegate a self-contained task on a NearToken child route. Check neartoken_subagent_options first; pass only its allowed model, group ref, service_tier, and reasoning_effort values. A requested price ratio maps to the group with that ratio. Returns the started child name.',
     parameters: {
       description: { type: 'string', required: true, description: 'Short task label.' },
       prompt: { type: 'string', required: true, description: 'Complete task and context for the child.' },
       name: { type: 'string', description: 'Unique child name.' },
-      model: { type: 'string', description: 'Selectable model ID. Omit for native delegation on the parent model.' },
-      group: { type: 'string', description: 'Allowed billing group reference, e.g. #14.' },
-      service_tier: { type: 'string', enum: [...SERVICE_TIERS], description: 'Allowed GPT service tier.' },
-      reasoning_effort: { type: 'string', description: 'Allowed reasoning level.' },
+      model: { type: 'string', description: 'Selectable model ID from neartoken_subagent_options. Omit to use the parent route when inheritance is permitted.' },
+      group: { type: 'string', description: 'Allowed billing-group ref from options, e.g. "#38" (not the group name or price ratio).' },
+      service_tier: { type: 'string', enum: [...SERVICE_TIERS], description: 'Allowed GPT service tier from options.' },
+      reasoning_effort: { type: 'string', description: 'Allowed reasoning effort from options.' },
     },
     output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
     isConcurrencySafe: () => true,
@@ -133,21 +197,34 @@ export function registerSubagentTools(ctx: Context, deps: ToolDeps): () => void 
       const requestedModel = hasText(args.model) ? args.model : undefined
       const explicitModel = requestedModel !== undefined
       const entry = options.find(item => item.model === (requestedModel ?? parentModel))
-      if (!entry || (explicitModel && !entry.selectable)) throw new Error('NearToken: model unavailable for delegation. Check neartoken_subagent_options.')
+      if (!entry || (explicitModel && !entry.selectable)) {
+        const models = options.filter(item => item.selectable).map(item => item.model)
+        const requested = requestedModel === undefined ? '(parent route)' : `"${requestedModel}"`
+        throw new Error(`NearToken: model ${requested} unavailable for delegation. Authorized selectable models: ${models.length === 0 ? 'none' : models.join(', ')}. Call neartoken_subagent_options for defaults and allowed overrides.`)
+      }
       const overrides: ChildOverrides = {}
       if (hasText(args.group)) {
-        if (!entry.groups.some(group => group.ref === args.group)) throw new Error('NearToken: billing group not permitted.')
+        if (!entry.groups.some(group => group.ref === args.group)) {
+          const allowed = entry.groups.length === 0
+            ? 'none'
+            : entry.groups.map(group => `${group.ref} (ratio ${group.ratio})`).join(', ')
+          throw new Error(`NearToken: billing group not permitted for "${entry.model}": "${args.group}". Allowed group refs: ${allowed}. Omit group to use the default.`)
+        }
         overrides.groupRef = args.group
       }
       if (hasText(args.service_tier)) {
-        if (!isServiceTier(args.service_tier) || !entry.service_tiers.includes(args.service_tier)) throw new Error('NearToken: service tier not permitted.')
+        if (!isServiceTier(args.service_tier) || !entry.service_tiers.includes(args.service_tier)) {
+          throw new Error(`NearToken: service tier not permitted for "${entry.model}": "${args.service_tier}". Allowed service tiers: ${entry.service_tiers.length === 0 ? 'none' : entry.service_tiers.join(', ')}.`)
+        }
         overrides.tier = args.service_tier
       }
       if (hasText(args.reasoning_effort)) {
         if (!canSelect) {
           throw new Error('NearToken: this native delegation tool cannot apply a reasoning effort override without route fields. Omit reasoning_effort.')
         }
-        if (!entry.reasoning_efforts.includes(args.reasoning_effort)) throw new Error('NearToken: reasoning effort not permitted.')
+        if (!entry.reasoning_efforts.includes(args.reasoning_effort)) {
+          throw new Error(`NearToken: reasoning effort not permitted for "${entry.model}": "${args.reasoning_effort}". Allowed reasoning efforts: ${entry.reasoning_efforts.length === 0 ? 'none' : entry.reasoning_efforts.join(', ')}.`)
+        }
         overrides.effort = args.reasoning_effort
       }
       // Only the native tool knows its configured provider, preset and depth limits.

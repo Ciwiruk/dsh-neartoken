@@ -12,7 +12,7 @@ import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import type { ChildRoute, SubagentCatalog, SubagentRule } from '../protocol.ts'
 import { NearTokenSessionPreferences } from './session-preference.ts'
 import { currentChildRequest, withChildRequest } from './subagent-handoff.ts'
-import { observeSubagentActivations, registerSubagentRuntime, unavailableChildGuard } from './subagent-runtime.ts'
+import { observeSubagentActivations, recordedChildRoute, registerSubagentRuntime, unavailableChildGuard } from './subagent-runtime.ts'
 
 type Handler = (...args: any[]) => any
 type Handlers = Record<string, Handler>
@@ -650,6 +650,69 @@ describe('registerSubagentRuntime', () => {
       await h.activate(implicit.agent)
       return next()
     })).resolves.toEqual({ isError: false })
+  })
+
+  it('applies permitted native group, service tier and effort overrides without the wrapper', async () => {
+    const c = makeCatalog({
+      'gpt-a': makeRule({
+        selectable: true, sameModel: 'defaults', groupRef: '#9', tier: 'default', effort: 'low',
+        groups: ['#2'], tiers: ['fast'], efforts: ['high'],
+      }),
+    })
+    const h = harness(c)
+    addAgent(h.agents, rootState('parent', 'gpt-b'))
+    const child = addAgent(h.agents, childState('child-native', 'parent', 'gpt-a', 'high'))
+    await expect(created(h, child.agent, 'startup', {
+      parent: 'parent',
+      args: { provider: 'neartoken', model: 'gpt-a', group: '#2', service_tier: 'fast', reasoning_effort: 'high' },
+    })).resolves.toEqual({ isError: false })
+    const expected: ChildRoute = { model: 'gpt-a', groupRef: '#2', tier: 'fast', effort: 'high' }
+    await expect(h.route('child-native', 'gpt-a')).resolves.toEqual(expected)
+    expect(recordedChildRoute(h.snapshots.peek('child-native'))).toEqual(expected)
+
+    // A native override outside the rule's allowed lists is refused, never
+    // silently replaced with the configured default.
+    c.settings.models['gpt-a'].groups = []
+    const denied = addAgent(h.agents, childState('child-native-denied', 'parent', 'gpt-a', 'high'))
+    await expect(created(h, denied.agent, 'startup', {
+      parent: 'parent',
+      args: { provider: 'neartoken', model: 'gpt-a', group: '#2', reasoning_effort: 'high' },
+    })).rejects.toThrow(/Group "#2" is not allowed/)
+    expect(h.snapshots.peek('child-native-denied')).toBeUndefined()
+  })
+})
+
+describe('recordedChildRoute', () => {
+  it('returns the route an approved child snapshot recorded, even after the child is gone', async () => {
+    const c = makeCatalog({
+      'gpt-a': makeRule({ selectable: true, sameModel: 'inherit', groups: ['#2'], efforts: ['high'] }),
+    })
+    const h = harness(c)
+    addAgent(h.agents, rootState('parent', 'gpt-a', 'high'))
+    await h.preferences.set('parent', 'Premium', '#2')
+    await h.tiers.set('parent', 'fast')
+    const child = addAgent(h.agents, childState('child-1', 'parent', 'gpt-a', 'high'))
+    await created(h, child.agent)
+    const raw = h.snapshots.peek('child-1')
+    const expected: ChildRoute = { model: 'gpt-a', groupRef: '#2', tier: 'fast', effort: 'high' }
+    expect(recordedChildRoute(raw)).toEqual(expected)
+
+    // The dispatch guard refuses a finished child, but its own window can still
+    // report the group and tier it actually used.
+    h.agents.delete('child-1')
+    h.sessions.set('child-1', { header: { origin: 'subagent' } })
+    await expect(h.route('child-1', 'gpt-a')).rejects.toThrow(/no active agent/i)
+    expect(recordedChildRoute(raw)).toEqual(expected)
+  })
+
+  it('ignores absent, corrupt, and structurally incomplete snapshots', () => {
+    expect(recordedChildRoute(undefined)).toBeUndefined()
+    expect(recordedChildRoute('{not json')).toBeUndefined()
+    expect(recordedChildRoute(JSON.stringify({ route: { model: 'gpt-a', groupRef: '#2', tier: 'default', effort: 'high' } }))).toBeUndefined()
+    expect(recordedChildRoute(JSON.stringify({
+      route: { model: 'gpt-a', groupRef: '#2', tier: 'default', effort: 'high' },
+      overrides: { effort: 'high' }, explicitModel: true,
+    }))).toEqual({ model: 'gpt-a', groupRef: '#2', tier: 'default', effort: 'high' })
   })
 })
 
