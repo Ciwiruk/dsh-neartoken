@@ -34,6 +34,8 @@ export const LOGOUT_PATH = '/neartoken/logout'
 export const MODELS_PATH = '/neartoken/models'
 /** Read the picture models and the image-generation setting; POST one change to it. */
 export const IMAGES_PATH = '/neartoken/images'
+/** Read the subagent routing rules and available models; POST new rules. */
+export const SUBAGENTS_PATH = '/neartoken/subagents'
 /** Read the long-connection switch; POST its new state. */
 export const LINK_PATH = '/neartoken/link'
 /** Read the anti-degradation switch; POST its new state. */
@@ -269,6 +271,63 @@ export interface NearTokenImagesPatch {
   readonly enabled: boolean
   /** Bare model name to the group name it must route through. */
   readonly models: Readonly<Record<string, string>>
+}
+
+/**
+ * A validated, concrete route for one NearToken child. An empty effort leaves
+ * the reasoning level to the adapter's model default.
+ */
+export interface ChildRoute {
+  /** Bare model ID of the child. */
+  model: string
+  /** Stable billing-group reference (`#3`), never a display name. */
+  groupRef: string
+  /** Service tier requested for a GPT child. */
+  tier: ServiceTier
+  /** Reasoning effort; an empty string means the adapter default. */
+  effort: string
+}
+
+/** Route fields an agent may override when the model's permission lists allow it. */
+export type ChildOverrides = Partial<Omit<ChildRoute, 'model'>>
+
+/** One model's defaults and allowed overrides. Empty lists lock an override. */
+export interface SubagentRule extends Omit<ChildRoute, 'model'> {
+  /** Whether agents may explicitly request this model. */
+  selectable: boolean
+  /** Whether same-model children inherit the parent or use this rule's defaults. */
+  sameModel: 'inherit' | 'defaults'
+  /** Billing-group references agents may request; empty when `groupRef` is unset. */
+  groups: readonly string[]
+  /** Service tiers agents may request. */
+  tiers: readonly string[]
+  /** Reasoning efforts agents may request. */
+  efforts: readonly string[]
+}
+
+/** The `subagents` plugin configuration, also the `POST /neartoken/subagents` body. */
+export interface SubagentSettings {
+  /** Whether subagent routing rules and routing tools are active. */
+  enabled: boolean
+  /** Rules keyed by bare model ID. */
+  models: Record<string, SubagentRule>
+}
+
+/** The `GET /neartoken/subagents` answer and the response to a successful save. */
+export interface SubagentCatalog {
+  /** The rules currently stored. */
+  settings: SubagentSettings
+  /** Enabled NearToken models with the choices each one currently offers. */
+  models: {
+    /** Bare model ID. */
+    model: string
+    /** Billing groups currently offered for this model. */
+    groups: { ref: string; name: string; ratio: number }[]
+    /** Reasoning efforts currently declared for this model. */
+    efforts: string[]
+    /** Whether DSH's selection policy currently permits explicitly selecting this model. */
+    dshAllowed: boolean
+  }[]
 }
 
 /** The `GET /neartoken/link` answer. */

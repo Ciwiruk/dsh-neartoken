@@ -39,6 +39,8 @@
 | `src/host/image-tool.ts` | `generate_image` 工具：选模型/分组、把图写进 attachment |
 | `src/host/image-settings.ts` | 生图设置读写与校验（模型必须是站点当前的生图模型，分组必须是该模型自己的分组） |
 | `src/client/` | 设置页、模型选择器、分组胶囊渲染 |
+| `src/protocol.ts` + `src/host/subagent-*.ts` + `src/host/delegation-definition.ts` | 子智能体路由控制：共享类型与策略校验、设置读写、创建/每步/派发守卫、AsyncLocalStorage 交接、原生委派工具识别与模型工具 |
+| `src/client/ChildSettings.tsx` | 设置页的「子智能体」模型卡片 |
 
 ## 使用
 
@@ -53,6 +55,7 @@
 7. 账户卡片里的「充值」区：点档位或自己填金额 → 「去支付」→ 站点生成易支付订单，插件把支付页交给系统浏览器打开，付完余额在 5 分钟内自动刷新。**只有 DSH 设备授权签发的密钥能下单**；换成普通令牌时这里会显示「重新连接」。
 8. 「数据概览」卡片：右上角切「日 / 周 / 月」，看这个窗口的消耗（括注当前余额）、Token 数，以及按模型堆积的曲线，见下节。
 9. 再往下的「图像生成」卡片：先勾「启用 generate_image 工具」，再勾要用的生图模型并为每个模型选分组（选的是**计费分组**，不是模型），最后点保存。工具随开关挂载/撤下，模型立刻能用或不能用。
+10. 已连接时最下方的「子智能体」卡片：按模型配置子智能体委派的默认计费分组 / 服务等级 / 推理等级、允许智能体显式选择的模型以及允许覆盖的值；默认关闭，详见下文「子智能体路由控制」。
 
 备用路径：直接让 credentials 服务存 `NEARTOKEN_API_KEY`，或启动环境导出同名变量 —— provider 会在启动时按凭据现状挂载。
 
@@ -75,6 +78,56 @@
 装了 `dsh-unified-model` 时，网页版模型菜单换成它的会话模式，与 `/model` 共享会话模型和推理等级，不修改全局默认模型。选择模型后确认供应商及分组；只换分组不会重置推理等级。分组、倍率、端点和服务等级由 NearToken 提供。点击「服务等级」进入子菜单选择默认、Fast 或 UltraFast。支持推理档位的模型默认显示紧凑流光滑块。
 
 装了统一选择器时，插件在启用期间替换 `conversation.input.model`，保留智能体团队开关，滑块跟随统一选择器设置；依赖原生模型菜单的 `.options`、`.pane` 或 `.label` 扩展不会自动出现在新菜单中。没装时插件只往原生菜单里加自己的两级，不碰席位。
+
+## 子智能体路由控制（`subagents`）
+
+NearToken 子智能体的计费分组、服务等级与推理等级按**模型**授权，默认全部关闭。关闭时（`subagents.enabled: false`）不注册任何 NearToken 子智能体工具，adapter 的 `childRoute` 守卫直接返回 `undefined`，生命周期监听器与工具执行监听器都短路；可选的 `startActivation` 观察器仍会挂载以识别工作流请求，但不参与任何路由决定 —— 普通会话和原生子智能体的行为与没有这个功能时一致。
+
+DSH 没有提供 `agents` / `sessions` 服务时（例如只装了 LLM 的 profile），即使打开开关，这个功能也不生效：不注册工具，普通会话照常路由，只有已知的 NearToken 子智能体（留有路由快照，或会话标记为 subagent）会被拒绝。插件对 `@deepseek-ai/dsh-agent` / `dsh-session` 只有类型依赖，运行时不加载它们。
+
+设置页 → NearToken 已连接时，底部有「子智能体」卡片（`ChildSettings`），写的就是插件配置里的 volatile 字段 `subagents`：
+
+| 控件 | 含义 |
+|---|---|
+| 启用子智能体路由规则 | 总开关 `subagents.enabled`；打开时注册模型工具 `neartoken_subagent_options` / `neartoken_subagent`，关闭后工具撤下且所有守卫失效（按旧行为路由） |
+| 同模型子智能体 | 每个模型一张卡片：`继承父智能体设置`（默认）或`使用以下默认设置`（`sameModel: 'defaults'`） |
+| 默认计费分组 | 该模型的 `groupRef`（必须是站点当前为这个模型提供的分组，显示为 `#ref · 分组名 · 倍率`）；不同模型或 `sameModel: 'defaults'` 时必须配置，否则启动子智能体直接被拒绝 |
+| 默认服务等级 | GPT 模型可选 `default` / `fast` / `ultrafast`；非 GPT 只能是 `default`（不发该字段） |
+| 默认推理等级 | 必须是该模型当前有效的推理档位，留空表示交给 adapter 默认值 |
+| 允许智能体覆盖的值 | 分组 / 服务等级 / 推理等级三组复选框，分别写 `groups` / `tiers` / `efforts` 允许列表；未勾选或空列表即锁定 |
+| 允许智能体明确选择此模型 | `selectable`；只决定智能体能否显式指定该模型，不影响同模型默认继承，也不影响配置默认值 |
+
+规则要点（严格 fail-closed）：
+
+- **同模型继承**：父会话选的是 NearToken 的同一个模型时，子智能体默认继承父会话实际使用的分组、服务等级与推理等级；`sameModel: 'defaults'` 才改用该模型卡片里配置的默认值。即使 DSH 禁止显式选模型，配置默认值和同模型委派仍可用。
+- **跨模型默认值**：换成别的模型时只使用**目标模型**自己的默认配置；没有配置默认分组就拒绝启动并给出可操作的错误，**绝不**回落到「第一个可用分组」（旧回落可能贵 9 倍）。
+- **显式模型选择**：同时需要 DSH 的 `subagentModelSelection.allowedRoutes()` 允许且该模型 `selectable` 打开。NearToken 只与 DSH 的允许集合取交集，从不放宽。无论请求来自原生子智能体工具、`neartoken_subagent` 还是工作流 `agent(..., { provider, model })`，只要启动时指定了 `provider` 或 `model` 就按显式选择校验；两者都省略才按隐式继承处理。无法确认子智能体启动来源时默认拒绝。DSH 限制某个模型时，已有授权仍可取消，其默认计费分组/服务等级/推理等级仍可编辑保存。
+- **显式覆盖**：智能体请求的 group / service tier / effort 必须是该模型对应的允许列表里的值；请求了未授权的值（即使恰好等于继承值或默认值）也一律拒绝，不静默替换。DSH 自己传给子智能体的推理等级不算智能体的显式覆盖。
+- **权限边界是模型**：每个模型各自拥有默认值与允许列表；新模型、新分组不会自动获得授权。分组权限按稳定引用 `#<id>` 保存；同模型继承复用普通会话的解析顺序（引用 → 旧名称 → 目录首个）。
+- **实时重校验**：在本机 NearToken 子智能体创建时（`agent/created`，首次推理前）、每一步之前（`agent/pre-step`）以及 adapter 每次真正发出请求前都会重算策略。保存的快照在恢复/继续时会对照当前目录与权限重新校验；分组下架、推理档位退役、权限收回、会改变解析结果的默认值变化、快照缺失或损坏都会拒绝该子智能体，而不是沿用旧路径。子智能体自己获批的显式覆盖不受无关默认值变化影响。
+- **工具**：`neartoken_subagent_options` 不传 `model` 时列出可用模型及是否允许显式选择；传 `model` 时返回该模型允许的覆盖值。`neartoken_subagent` 通过 DSH 原生委派工具的批处理管线发起委派（按工具定义识别，用其实际注册名），审批、作用域限制与 `tools/pre-execute` 仍然生效。原生委派工具本身不被替换；省略模型时按父模型隐式继承，单独指定允许的 `reasoning_effort` 仍按隐式授权处理（仅补齐 DSH 原生工具要求的父模型路由字段；原生工具不提供这些字段时明确拒绝该覆盖）；若 DSH 自身默认线路指向别的模型，插件会在 DSH 允许显式选择父模型时固定父模型路由，否则明确拒绝。
+- 子智能体的路由快照保存在 profile home 下的 `neartoken-child-routes.json`（独立于分组的 50 条会话表，容量更大）。
+
+配置文件里的形状：
+
+```yaml
+- id: dsh-neartoken
+  config:
+    subagents:
+      enabled: true
+      models:
+        gpt-5.2:
+          selectable: true
+          sameModel: inherit
+          groupRef: '#8'
+          tier: fast
+          effort: high
+          groups: ['#8']
+          tiers: ['fast']
+          efforts: ['high']
+```
+
+保存仍走插件自己的 profile 行（`POST /neartoken/subagents`，写入 `subagents` 字段），校验失败返回 400 并带原因，不会写入半截配置。
 
 ## 数据概览（消耗 / Token / 模型堆积）
 
@@ -161,6 +214,7 @@ node /path/to/dsh-go/sdk/plugin-kit/bin/check.mjs . --load
 | `imageMaxBytes` | `2097152` | 单张请求图的编码字节上限；超出走编码质量阶梯，必要时把 PNG 转成 JPEG / WebP |
 | `imageTimeoutMs` | `300000` | 单次生图的预算（毫秒）；工具调用截止时间 = 它 + 30 秒，见下文「超时」 |
 | `imageGeneration` | `{ enabled: false, models: {} }` | 生图开关与「模型 → 分组」映射；volatile，设置页写 |
+| `subagents` | `{ enabled: false, models: {} }` | 子智能体按模型授权：默认值、显式模型选择与覆盖允许列表；volatile，设置页写，见下「子智能体路由控制」 |
 
 `modelOverrides` 是「站点没声明清楚」时的逐条修正手段，改完重启即生效，**不需要发新版本**：
 

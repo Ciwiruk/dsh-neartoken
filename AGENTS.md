@@ -8,7 +8,7 @@
 
 | 半 | 入口 | 负责什么 |
 | --- | --- | --- |
-| host（Node） | `src/index.ts` 的 `apply()` | 注册 `neartoken` provider 路由、`/api/neartoken/*` 设置页接口、模型面工具（`generate_image`、`exa_search`、`exa_fetch`） |
+| host（Node） | `src/index.ts` 的 `apply()` | 注册 `neartoken` provider 路由、`/api/neartoken/*` 设置页接口、模型面工具（`generate_image`、`exa_search`、`exa_fetch`；子智能体路由开启时另有 `neartoken_subagent_options`、`neartoken_subagent`） |
 | client（浏览器） | `src/client/index.ts` | Settings → NearToken 页面、模型菜单的「分组」行与分组面板（`conversation.input.model.options` / `.pane` 扩展槽，**不替换**原生模型座位） |
 
 打包：`tsdown` 产出 `lib/index.js` + `lib/client.js`；`cordis.patch.yml` 是 bundle patch，往 dshClient roster 插一行 `ui-neartoken-provider`。

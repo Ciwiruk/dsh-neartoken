@@ -7,7 +7,8 @@
 import { brotliDecompressSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
-import { NearTokenAdapter, decodeRoute } from './adapter.ts'
+import { NearTokenAdapter, decodeRoute, type NearTokenDeps } from './adapter.ts'
+import type { ChildRoute } from '../protocol.ts'
 import { FILE_REFERENCE_GUIDANCE, FILE_REFERENCE_GUIDANCE_ZH } from './anti-degrade.ts'
 import type { NearTokenRoute } from './pricing.ts'
 import { expandRoutes, parsePricing } from './pricing.ts'
@@ -35,7 +36,7 @@ function request(model: string, sessionId?: string): GenerateOptions {
  * @param enabled - the stored whitelist; empty advertises the whole catalog.
  * @returns the adapter to dispatch through.
  */
-function adapterOver(routes: readonly NearTokenRoute[], enabled: readonly string[] = []): NearTokenAdapter {
+function adapterOver(routes: readonly NearTokenRoute[], enabled: readonly string[] = [], overrides: Partial<NearTokenDeps> = {}): NearTokenAdapter {
   globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
     sent.push({ ...init?.headers as Record<string, string> })
     return new Response('data: [DONE]\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } })
@@ -51,6 +52,7 @@ function adapterOver(routes: readonly NearTokenRoute[], enabled: readonly string
     imagePolicy: () => DEFAULT_IMAGE_REQUEST_POLICY,
     antiDegrade: () => false,
     privacy: () => undefined,
+    ...overrides,
   })
 }
 
@@ -633,5 +635,79 @@ describe('stream service tier', () => {
 
   it('never sends a tier for a model outside the GPT family', async () => {
     expect(await bodyOf('default::grok-4.6', 'ultrafast')).not.toHaveProperty('service_tier')
+  })
+})
+
+describe('stream child routing', () => {
+  const routes = expandRoutes(parsePricing({
+    data: [{ model_name: 'gpt-5.2', enable_groups: ['default', 'premium'] }],
+    group_refs: { default: '#1', premium: '#2' },
+  }))
+  const premium = routes.find(route => route.model === 'gpt-5.2' && route.group === 'premium')!
+  const child = (patch: Partial<ChildRoute> = {}): ChildRoute => ({
+    model: 'gpt-5.2', groupRef: premium.groupRef!, tier: 'default', effort: '', ...patch,
+  })
+
+  it('rejects before any billable fetch when the child policy refuses the route', async () => {
+    const adapter = adapterOver(routes, [], {
+      childRoute: async () => { throw new Error('NearToken: child policy refused this route') },
+    })
+    await expect(dispatch(adapter, 'gpt-5.2', 'child-1')).rejects.toThrow(/child policy refused/)
+    expect(sent).toEqual([])
+  })
+
+  it('rejects a child group missing from the catalog or an effort that does not match, before fetch', async () => {
+    const missingGroup = adapterOver(routes, [], { childRoute: async () => child({ groupRef: '#999' }) })
+    await expect(dispatch(missingGroup, 'gpt-5.2', 'child-1')).rejects.toThrow(/child route unavailable/)
+    expect(sent).toEqual([])
+
+    const driftedEffort = adapterOver(routes, [], { childRoute: async () => child({ effort: 'high' }) })
+    await expect(dispatch(driftedEffort, 'gpt-5.2', 'child-1')).rejects.toThrow(/reasoning effort does not match/)
+    expect(sent).toEqual([])
+  })
+
+  it('uses the child group and service tier ahead of the session preferences', async () => {
+    expect(premium.groupRef).toBe('#2')
+    const groups = new NearTokenSessionPreferences({ home: () => undefined })
+    const tiers = new NearTokenSessionPreferences({ home: () => undefined })
+    await groups.ensureLoaded()
+    await tiers.ensureLoaded()
+    await groups.set('child-1', 'default', '#1')
+    await tiers.set('child-1', 'fast')
+    const seen: [string | undefined, string][] = []
+    const adapter = adapterOver(routes, [], {
+      groups: () => groups,
+      serviceTiers: () => tiers,
+      childRoute: async (sessionId, model) => {
+        seen.push([sessionId, model])
+        return child({ tier: 'ultrafast' })
+      },
+    })
+    let headers: Record<string, string> = {}
+    let body: Record<string, unknown> = {}
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      headers = { ...init?.headers as Record<string, string> }
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      return new Response('data: [DONE]\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }) as typeof fetch
+    await dispatch(adapter, 'gpt-5.2', 'child-1')
+    expect(seen).toEqual([['child-1', 'gpt-5.2']])
+    expect(headers['x-neartoken-group']).toBe('#2')
+    expect(body.model).toBe('gpt-5.2')
+    expect(body.service_tier).toBe('ultrafast')
+  })
+
+  it('leaves an ordinary conversation on its stored group when the child resolver returns undefined', async () => {
+    const groups = new NearTokenSessionPreferences({ home: () => undefined })
+    await groups.ensureLoaded()
+    await groups.set('ordinary-1', 'premium', '#2')
+    let called = 0
+    const adapter = adapterOver(routes, [], {
+      groups: () => groups,
+      childRoute: async () => { called += 1; return undefined },
+    })
+    await dispatch(adapter, 'gpt-5.2', 'ordinary-1')
+    expect(called).toBe(1)
+    expect(sent[0]?.['x-neartoken-group']).toBe('#2')
   })
 })

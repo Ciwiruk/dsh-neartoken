@@ -81,6 +81,22 @@ describe('NearTokenSessionPreferences', () => {
     expect(only.peek('session-1')).toBeUndefined()
   })
 
+  it('honors a custom table limit so a larger snapshot table is not evicted at 50', async () => {
+    await writeFile(file(), JSON.stringify({
+      version: 1,
+      sessions: [
+        { session: 'oldest', value: 'one', at: 1 },
+        { session: 'middle', value: 'two', at: 2 },
+        { session: 'newest', value: 'three', at: 3 },
+      ],
+    }))
+    const limited = new NearTokenSessionPreferences({ home: () => home, maxSessions: 2 })
+    await limited.ensureLoaded()
+    expect(limited.peek('oldest')).toBeUndefined()
+    expect(limited.peek('middle')).toBe('two')
+    expect(limited.peek('newest')).toBe('three')
+  })
+
   it('forgets a conversation when its choice is cleared', async () => {
     const only = table()
     await only.set('session-a', '[低价] DeepSeek', '#16')

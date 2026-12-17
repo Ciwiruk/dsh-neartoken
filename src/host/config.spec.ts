@@ -11,6 +11,7 @@
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { Config } from '../index.ts'
+import type { SubagentSettings } from '../protocol.ts'
 import { DEFAULT_DIRECT_ENDPOINT } from './relay.ts'
 
 /**
@@ -26,6 +27,7 @@ async function resolved(input: Record<string, unknown>): Promise<{
   defaultContextWindow: number
   modelOverrides: Record<string, unknown>
   enabledModels: { get(): readonly string[] }
+  subagents: { get(): SubagentSettings }
 }> {
   let resolvedConfig: unknown
   const ctx = new Context()
@@ -49,10 +51,27 @@ async function resolved(input: Record<string, unknown>): Promise<{
     defaultContextWindow: number
     modelOverrides: Record<string, unknown>
     enabledModels: { get(): readonly string[] }
+    subagents: { get(): SubagentSettings }
   }
 }
 
 describe('Config', () => {
+  it('leaves delegation controls off until configured and makes them live-editable', async () => {
+    expect(Config.dict?.subagents?.meta.volatile).toBe(true)
+    expect((await resolved({})).subagents.get()).toEqual({ enabled: false, models: {} })
+  })
+
+  it('resolves per-model defaults independently of explicit model permissions', async () => {
+    const subagents = {
+      enabled: true,
+      models: { 'gpt-5.2': {
+        selectable: false, sameModel: 'defaults', groupRef: '#8', tier: 'fast', effort: 'high',
+        groups: ['#8'], tiers: ['fast'], efforts: ['high'],
+      } },
+    }
+    expect((await resolved({ subagents })).subagents.get()).toEqual(subagents)
+  })
+
   it('marks the whitelist volatile, which is what lets Settings write it into a running plugin', () => {
     expect(Config.dict?.enabledModels?.meta.volatile).toBe(true)
   })

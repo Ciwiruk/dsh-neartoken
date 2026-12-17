@@ -29,6 +29,9 @@ import { PrivacyService } from './host/privacy/service.ts'
 import type { PrivacySettings } from './host/privacy/service.ts'
 import { PRIVACY_NOTICE } from './host/privacy/notice.ts'
 import { NearTokenSessionPreferences } from './host/session-preference.ts'
+import { buildChildCatalog, saveChildSettings, type ModelSelectionPolicy } from './host/subagent-settings.ts'
+import { observeSubagentActivations, registerSubagentRuntime, unavailableChildGuard } from './host/subagent-runtime.ts'
+import { registerSubagentTools } from './host/subagent-tools.ts'
 import { NearTokenProvider } from './host/provider-mount.ts'
 import { decodeRoute } from './host/route-id.ts'
 import { groupOffers } from './host/model-labels.ts'
@@ -36,6 +39,7 @@ import { resolveOffering } from './host/chat-select.ts'
 import { DEFAULT_DIRECT_ENDPOINT, relayBaseURL as resolveRelayBaseURL } from './host/relay.ts'
 import { openInSystemBrowser } from './host/browser.ts'
 import type {
+  ChildRoute,
   NearTokenGroupPatch,
   NearTokenGroupState,
   NearTokenGuardState,
@@ -46,12 +50,21 @@ import type {
   NearTokenPrivacyState,
   NearTokenServiceTierPatch,
   NearTokenServiceTierState,
+  SubagentCatalog,
+  SubagentSettings,
 } from './protocol.ts'
 import { isGptModel, isServiceTier } from './protocol.ts'
 import { registerNearTokenRoutes } from './host/routes.ts'
 import type { ImageSource } from './host/wire-images.ts'
 import { NearTokenWhitelist } from './host/whitelist.ts'
 import type { WhitelistSettings } from './host/whitelist.ts'
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /** The Host settings service updated one profile entry's document. */
+    'settings/document-updated'(ns: string, revision: number): void
+  }
+}
 
 /** The single provider route this plugin owns. */
 const PROVIDER = 'neartoken'
@@ -187,6 +200,8 @@ export interface Options {
   imageTimeoutMs: number
   /** The image-generation setting: the tool's switch and one group per enabled model. */
   imageGeneration: Volatile<{ enabled: boolean; models: Record<string, string> }>
+  /** Routing defaults and permitted explicit overrides, keyed by bare model. */
+  subagents: Volatile<SubagentSettings>
   /** The web-search setting: the tools' switch, the group they bill to, and their two budgets. */
   exaSearch: Volatile<{
     enabled: boolean
@@ -415,6 +430,67 @@ export const Config = z.object({
     '图像生成：开关，以及每个模型画图时走哪个分组',
   )),
   /**
+   * Per-model subagent routing rules: defaults, explicit model selection and
+   * allowlisted overrides. Off by default and volatile like the whitelist, so
+   * the settings page's save reaches the running plugin without a remount.
+   */
+  subagents: z.object({
+    /** Whether routing rules, lifecycle guards and routing tools are active. */
+    enabled: z.boolean().default(false).i18n(bilingual(
+      'Whether NearToken subagent routing rules and tools are active.',
+      '是否启用 NearToken 子智能体路由规则与工具。',
+    )),
+    /** Rules keyed by bare model ID. */
+    models: z.dict(z.object({
+      /** Whether agents may explicitly request this model. */
+      selectable: z.boolean().default(false).i18n(bilingual(
+        'Whether agents may explicitly select this model.',
+        '是否允许智能体显式选择此模型。',
+      )),
+      /** Whether same-model children inherit the parent route or use the defaults below. */
+      sameModel: z.union([z.const('inherit'), z.const('defaults')]).default('inherit').i18n(bilingual(
+        'Same-model children inherit the parent route, or use the defaults below.',
+        '同模型子智能体继承父智能体设置，或使用下面的默认值。',
+      )),
+      /** Stable reference of the default billing group, or empty when unconfigured. */
+      groupRef: z.string().default('').i18n(bilingual(
+        'Stable reference (#id) of the default billing group; empty leaves cross-model use unconfigured.',
+        '默认计费分组的稳定引用（#数字）；留空表示未配置跨模型默认值。',
+      )),
+      /** Default service tier for a GPT child. */
+      tier: z.union([z.const('default'), z.const('fast'), z.const('ultrafast')]).default('default').i18n(bilingual(
+        'Default service tier for a GPT child.',
+        'GPT 子智能体的默认服务等级。',
+      )),
+      /** Default reasoning effort, or empty for the adapter's model default. */
+      effort: z.string().default('').i18n(bilingual(
+        'Default reasoning effort; empty uses the adapter model default.',
+        '默认推理等级；留空使用模型默认值。',
+      )),
+      /** Billing-group references agents may request. */
+      groups: z.array(z.string()).default([]).i18n(bilingual(
+        'Billing-group references agents may request.',
+        '允许智能体请求的计费分组引用。',
+      )),
+      /** Service tiers agents may request. */
+      tiers: z.array(z.string()).default([]).i18n(bilingual(
+        'Service tiers agents may request.',
+        '允许智能体请求的服务等级。',
+      )),
+      /** Reasoning efforts agents may request. */
+      efforts: z.array(z.string()).default([]).i18n(bilingual(
+        'Reasoning efforts agents may request.',
+        '允许智能体请求的推理等级。',
+      )),
+    })).default({}).i18n(bilingual(
+      'Subagent rules keyed by bare model ID.',
+      '按裸模型 ID 索引的子智能体规则。',
+    )),
+  }).volatile().i18n(bilingual(
+    'Defaults and allowed overrides for NearToken subagents, by model.',
+    '按模型配置 NearToken 子智能体的默认值和可选范围。',
+  )),
+  /**
    * The web-search setting: whether `exa_search` / `exa_fetch` are mounted, the
    * group they bill to, and the budgets that decide a call's cost and context.
    * On by default — a search costs a fraction of a picture, and a profile that
@@ -544,6 +620,24 @@ export function apply(ctx: Context, config: Options): void {
     file: 'neartoken-service-tiers.json',
     logger: { warn: (message, error) => { ctx.logger.warn(message, error) } },
   })
+  // Child routing snapshots live in their own table with room for many
+  // concurrent children: an evicted snapshot would make a resumed child reject.
+  const childSnapshots = new NearTokenSessionPreferences({
+    home: profileHome,
+    file: 'neartoken-child-routes.json',
+    maxSessions: 500,
+    logger: { warn: (message, error) => { ctx.logger.warn(message, error) } },
+  })
+  // Without the agents and sessions registries (an LLM-only profile) no child
+  // can start, so ordinary conversations route as before.
+  const unavailableSubagentGuard = unavailableChildGuard({
+    settings: () => config.subagents.get(),
+    snapshots: childSnapshots,
+    sessions: () => ctx.get('sessions'),
+  })
+  let resolveSubagentRoute: (sessionId: string | undefined, model: string) => Promise<ChildRoute | undefined> =
+    unavailableSubagentGuard
+  let subagentRuntimeReady = false
   const provider = new NearTokenProvider(ctx, {
     provider: PROVIDER,
     displayName: DISPLAY_NAME,
@@ -570,7 +664,15 @@ export function apply(ctx: Context, config: Options): void {
     privacy: () => privacy,
     groups: () => preferences,
     serviceTiers: () => tiers,
+    childRoute: (sessionId, model) => resolveSubagentRoute(sessionId, model),
   })
+  const subagentCatalog = async (): Promise<SubagentCatalog> => {
+    const routes = await provider.catalog()
+    return buildChildCatalog(
+      config.subagents.get(), routes, config.enabledModels.get(), config.modelOverrides,
+      ctx.get('subagentModelSelection') as ModelSelectionPolicy | undefined,
+    )
+  }
   // The whitelist lives in this plugin's own profile entry, so a save is an
   // ordinary Settings write: it persists in the profile patch and the Loader
   // commits the volatile field into this already-running fiber.
@@ -832,6 +934,62 @@ export function apply(ctx: Context, config: Options): void {
     }
     syncExa()
   })
+  // The routing tools are mounted only while the feature is enabled; saving
+  // settings, from this plugin or the Host configuration page, re-runs this sync.
+  let syncSubagentTools = (): void => {
+    // No tool service in this composition: the rules still guard lifecycle.
+  }
+  ctx.inject(['tools'], (toolCtx) => {
+    let registered: (() => void) | undefined
+    const sync = (): void => {
+      const settings = config.subagents.get()
+      if (subagentRuntimeReady && settings.enabled) {
+        if (registered !== undefined) return
+        registered = toolCtx.effect(
+          () => registerSubagentTools(toolCtx, { catalog: subagentCatalog }),
+          'neartoken: subagent routing tools',
+        )
+        return
+      }
+      if (registered === undefined) return
+      registered()
+      registered = undefined
+    }
+    syncSubagentTools = sync
+    sync()
+  })
+  // Enforce the per-model rules on every NearToken subagent lifecycle and on
+  // every dispatch. These guards depend only on agents and sessions; the
+  // optional `subagents` service is observed separately so reloading it cannot
+  // fail open a live child. Until these registries exist, enabled routing fails
+  // closed in the adapter and no tools are offered.
+  ctx.inject(['agents', 'sessions'], (runtimeCtx) => {
+    const route = registerSubagentRuntime(runtimeCtx, {
+      settings: () => config.subagents.get(),
+      catalog: subagentCatalog,
+      preferences,
+      tiers,
+      snapshots: childSnapshots,
+    })
+    resolveSubagentRoute = route
+    subagentRuntimeReady = true
+    syncSubagentTools()
+    return () => {
+      subagentRuntimeReady = false
+      if (resolveSubagentRoute === route) resolveSubagentRoute = unavailableSubagentGuard
+      syncSubagentTools()
+    }
+  })
+  // Workflow activations use the optional subagents service; observe them
+  // without tying the routing guards to its lifetime.
+  ctx.inject(['subagents'], observerCtx => {
+    observeSubagentActivations(observerCtx)
+  })
+  // Settings saves from the Host configuration page update the volatile field
+  // without remounting this plugin; converge the tool registration with it.
+  ctx.on('settings/document-updated', (ns) => {
+    if (ns === SETTINGS_NS) syncSubagentTools()
+  })
   // A finished authorization is the moment the route appears: the site just
   // minted the key for this plugin, so the provider can serve immediately.
   const account = new NearTokenAccount(ctx, {
@@ -870,6 +1028,14 @@ export function apply(ctx: Context, config: Options): void {
       // machine, so the platform launcher is asked here.
       openInBrowser: openInSystemBrowser,
       models: () => whitelist.state(),
+      subagents: subagentCatalog,
+      saveSubagents: async settings => {
+        const refusal = await saveChildSettings(
+          await subagentCatalog(), settings, ctx.get('settings') as WhitelistSettings | undefined, SETTINGS_NS,
+        )
+        if (refusal === undefined) syncSubagentTools()
+        return refusal
+      },
       // A save changes what `listModels` answers, and a browser only refetches
       // after `llm/adapters-updated` — so the route is re-announced by the shared
       // write path. Doing it from the route (not from a listener) keeps the

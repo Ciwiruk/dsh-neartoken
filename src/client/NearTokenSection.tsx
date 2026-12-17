@@ -24,6 +24,7 @@ import type {
 import { NearTokenTopupRefusal, type NearTokenApi } from './api.ts'
 import { parseGroupLabel } from './groups.ts'
 import { GroupTag, RatioChip } from './group-tags.tsx'
+import { ChildSettings } from './ChildSettings.tsx'
 import type { GroupKey } from './locales.ts'
 import css from './NearTokenSection.module.css'
 
@@ -407,6 +408,7 @@ export function NearTokenSection({ api, t }: NearTokenSectionProps) {
       <PrivacySettings api={api} t={t} />
       {status?.configured === true ? <ModelWhitelist api={api} t={t} /> : null}
       {status?.configured === true ? <ImageGeneration api={api} t={t} /> : null}
+      {connected ? <ChildSettings api={api} t={t} /> : null}
     </div>
   )
 }
