@@ -10,6 +10,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import type { NearTokenModelOverride } from './adapter.ts';
+import type { ChildRoute } from '../protocol.ts';
 import type { NearTokenSessionPreferences } from './session-preference.ts';
 import type { PrivacyService } from './privacy/service.ts';
 import type { ImageRequestPolicy, ImageSource } from './wire-images.ts';
@@ -48,6 +49,8 @@ export interface NearTokenProviderDeps {
     groups?: () => NearTokenSessionPreferences | undefined;
     /** The service tier each GPT conversation asks for, when the composition keeps them. */
     serviceTiers?: () => NearTokenSessionPreferences | undefined;
+    /** The approved route of a NearToken subagent; undefined for an ordinary conversation. */
+    childRoute?: (sessionId: string | undefined, model: string) => Promise<ChildRoute | undefined>;
 }
 /** The NearToken provider route, mounted at most once per process. */
 export declare class NearTokenProvider {

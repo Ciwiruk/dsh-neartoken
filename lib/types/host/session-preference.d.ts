@@ -15,6 +15,8 @@ export interface NearTokenSessionPreferencesDeps {
     logger?: {
         warn?: (message: string, error?: unknown) => void;
     };
+    /** Most conversations this table keeps; defaults to {@link MAX_SESSIONS}. */
+    maxSessions?: number;
 }
 /** The per-conversation preferences the provider routes by. */
 export declare class NearTokenSessionPreferences {
@@ -74,7 +76,7 @@ export declare class NearTokenSessionPreferences {
      * @returns after the write landed, or was found unnecessary.
      */
     clear(session: string): Promise<void>;
-    /** Drop the least recently chosen rows past {@link MAX_SESSIONS}. */
+    /** Drop the least recently chosen rows past the table's limit. */
     private evict;
     /** Where the table lives, when the composition exposes a profile home. */
     private path;

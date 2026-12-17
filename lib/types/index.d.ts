@@ -2,7 +2,13 @@ import z from '@deepseek-ai/schemastery';
 import type { Context, Volatile } from '@deepseek-ai/cordis';
 import type { NearTokenModelOverride } from './host/adapter.ts';
 import type { PrivacySettings } from './host/privacy/service.ts';
-import type { NearTokenModelMeta } from './protocol.ts';
+import type { NearTokenModelMeta, SubagentSettings } from './protocol.ts';
+declare module '@deepseek-ai/cordis' {
+    interface Events {
+        /** The Host settings service updated one profile entry's document. */
+        'settings/document-updated'(ns: string, revision: number): void;
+    }
+}
 /** Resolved configuration shape the loader hands to {@link apply}. */
 export interface Options {
     baseURL: string;
@@ -42,6 +48,8 @@ export interface Options {
         enabled: boolean;
         models: Record<string, string>;
     }>;
+    /** Routing defaults and permitted explicit overrides, keyed by bare model. */
+    subagents: Volatile<SubagentSettings>;
     /** The web-search setting: the tools' switch, the group they bill to, and their two budgets. */
     exaSearch: Volatile<{
         enabled: boolean;
@@ -218,6 +226,74 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
         enabled: z<boolean, boolean, "defined">;
         /** Bare model name to the group name its requests route through. */
         models: z<import("@deepseek-ai/cosmokit").Dict<string, string>, import("@deepseek-ai/cosmokit").Dict<string, string>, "defined">;
+    }>>>, "volatile">;
+    /**
+     * Per-model subagent routing rules: defaults, explicit model selection and
+     * allowlisted overrides. Off by default and volatile like the whitelist, so
+     * the settings page's save reaches the running plugin without a remount.
+     */
+    subagents: z<NoInfer<Schemastery.ObjectS<NoInfer<{
+        /** Whether routing rules, lifecycle guards and routing tools are active. */
+        enabled: z<boolean, boolean, "defined">;
+        /** Rules keyed by bare model ID. */
+        models: z<import("@deepseek-ai/cosmokit").Dict<{
+            selectable?: boolean | null | undefined;
+            sameModel?: "inherit" | "defaults" | null | undefined;
+            groupRef?: string | null | undefined;
+            tier?: "default" | "fast" | "ultrafast" | null | undefined;
+            effort?: string | null | undefined;
+            groups?: string[] | null | undefined;
+            tiers?: string[] | null | undefined;
+            efforts?: string[] | null | undefined;
+        } & import("@deepseek-ai/cosmokit").Dict, string>, import("@deepseek-ai/cosmokit").Dict<Schemastery.ObjectT<NoInfer<{
+            /** Whether agents may explicitly request this model. */
+            selectable: z<boolean, boolean, "defined">;
+            /** Whether same-model children inherit the parent route or use the defaults below. */
+            sameModel: z<"inherit" | "defaults", "inherit" | "defaults", "defined">;
+            /** Stable reference of the default billing group, or empty when unconfigured. */
+            groupRef: z<string, string, "defined">;
+            /** Default service tier for a GPT child. */
+            tier: z<"default" | "fast" | "ultrafast", "default" | "fast" | "ultrafast", "defined">;
+            /** Default reasoning effort, or empty for the adapter's model default. */
+            effort: z<string, string, "defined">;
+            /** Billing-group references agents may request. */
+            groups: z<string[], string[], "defined">;
+            /** Service tiers agents may request. */
+            tiers: z<string[], string[], "defined">;
+            /** Reasoning efforts agents may request. */
+            efforts: z<string[], string[], "defined">;
+        }>>, string>, "defined">;
+    }>>>, NoInfer<Schemastery.ObjectT<NoInfer<{
+        /** Whether routing rules, lifecycle guards and routing tools are active. */
+        enabled: z<boolean, boolean, "defined">;
+        /** Rules keyed by bare model ID. */
+        models: z<import("@deepseek-ai/cosmokit").Dict<{
+            selectable?: boolean | null | undefined;
+            sameModel?: "inherit" | "defaults" | null | undefined;
+            groupRef?: string | null | undefined;
+            tier?: "default" | "fast" | "ultrafast" | null | undefined;
+            effort?: string | null | undefined;
+            groups?: string[] | null | undefined;
+            tiers?: string[] | null | undefined;
+            efforts?: string[] | null | undefined;
+        } & import("@deepseek-ai/cosmokit").Dict, string>, import("@deepseek-ai/cosmokit").Dict<Schemastery.ObjectT<NoInfer<{
+            /** Whether agents may explicitly request this model. */
+            selectable: z<boolean, boolean, "defined">;
+            /** Whether same-model children inherit the parent route or use the defaults below. */
+            sameModel: z<"inherit" | "defaults", "inherit" | "defaults", "defined">;
+            /** Stable reference of the default billing group, or empty when unconfigured. */
+            groupRef: z<string, string, "defined">;
+            /** Default service tier for a GPT child. */
+            tier: z<"default" | "fast" | "ultrafast", "default" | "fast" | "ultrafast", "defined">;
+            /** Default reasoning effort, or empty for the adapter's model default. */
+            effort: z<string, string, "defined">;
+            /** Billing-group references agents may request. */
+            groups: z<string[], string[], "defined">;
+            /** Service tiers agents may request. */
+            tiers: z<string[], string[], "defined">;
+            /** Reasoning efforts agents may request. */
+            efforts: z<string[], string[], "defined">;
+        }>>, string>, "defined">;
     }>>>, "volatile">;
     /**
      * The web-search setting: whether `exa_search` / `exa_fetch` are mounted, the
@@ -415,6 +491,74 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
         enabled: z<boolean, boolean, "defined">;
         /** Bare model name to the group name its requests route through. */
         models: z<import("@deepseek-ai/cosmokit").Dict<string, string>, import("@deepseek-ai/cosmokit").Dict<string, string>, "defined">;
+    }>>>, "volatile">;
+    /**
+     * Per-model subagent routing rules: defaults, explicit model selection and
+     * allowlisted overrides. Off by default and volatile like the whitelist, so
+     * the settings page's save reaches the running plugin without a remount.
+     */
+    subagents: z<NoInfer<Schemastery.ObjectS<NoInfer<{
+        /** Whether routing rules, lifecycle guards and routing tools are active. */
+        enabled: z<boolean, boolean, "defined">;
+        /** Rules keyed by bare model ID. */
+        models: z<import("@deepseek-ai/cosmokit").Dict<{
+            selectable?: boolean | null | undefined;
+            sameModel?: "inherit" | "defaults" | null | undefined;
+            groupRef?: string | null | undefined;
+            tier?: "default" | "fast" | "ultrafast" | null | undefined;
+            effort?: string | null | undefined;
+            groups?: string[] | null | undefined;
+            tiers?: string[] | null | undefined;
+            efforts?: string[] | null | undefined;
+        } & import("@deepseek-ai/cosmokit").Dict, string>, import("@deepseek-ai/cosmokit").Dict<Schemastery.ObjectT<NoInfer<{
+            /** Whether agents may explicitly request this model. */
+            selectable: z<boolean, boolean, "defined">;
+            /** Whether same-model children inherit the parent route or use the defaults below. */
+            sameModel: z<"inherit" | "defaults", "inherit" | "defaults", "defined">;
+            /** Stable reference of the default billing group, or empty when unconfigured. */
+            groupRef: z<string, string, "defined">;
+            /** Default service tier for a GPT child. */
+            tier: z<"default" | "fast" | "ultrafast", "default" | "fast" | "ultrafast", "defined">;
+            /** Default reasoning effort, or empty for the adapter's model default. */
+            effort: z<string, string, "defined">;
+            /** Billing-group references agents may request. */
+            groups: z<string[], string[], "defined">;
+            /** Service tiers agents may request. */
+            tiers: z<string[], string[], "defined">;
+            /** Reasoning efforts agents may request. */
+            efforts: z<string[], string[], "defined">;
+        }>>, string>, "defined">;
+    }>>>, NoInfer<Schemastery.ObjectT<NoInfer<{
+        /** Whether routing rules, lifecycle guards and routing tools are active. */
+        enabled: z<boolean, boolean, "defined">;
+        /** Rules keyed by bare model ID. */
+        models: z<import("@deepseek-ai/cosmokit").Dict<{
+            selectable?: boolean | null | undefined;
+            sameModel?: "inherit" | "defaults" | null | undefined;
+            groupRef?: string | null | undefined;
+            tier?: "default" | "fast" | "ultrafast" | null | undefined;
+            effort?: string | null | undefined;
+            groups?: string[] | null | undefined;
+            tiers?: string[] | null | undefined;
+            efforts?: string[] | null | undefined;
+        } & import("@deepseek-ai/cosmokit").Dict, string>, import("@deepseek-ai/cosmokit").Dict<Schemastery.ObjectT<NoInfer<{
+            /** Whether agents may explicitly request this model. */
+            selectable: z<boolean, boolean, "defined">;
+            /** Whether same-model children inherit the parent route or use the defaults below. */
+            sameModel: z<"inherit" | "defaults", "inherit" | "defaults", "defined">;
+            /** Stable reference of the default billing group, or empty when unconfigured. */
+            groupRef: z<string, string, "defined">;
+            /** Default service tier for a GPT child. */
+            tier: z<"default" | "fast" | "ultrafast", "default" | "fast" | "ultrafast", "defined">;
+            /** Default reasoning effort, or empty for the adapter's model default. */
+            effort: z<string, string, "defined">;
+            /** Billing-group references agents may request. */
+            groups: z<string[], string[], "defined">;
+            /** Service tiers agents may request. */
+            tiers: z<string[], string[], "defined">;
+            /** Reasoning efforts agents may request. */
+            efforts: z<string[], string[], "defined">;
+        }>>, string>, "defined">;
     }>>>, "volatile">;
     /**
      * The web-search setting: whether `exa_search` / `exa_fetch` are mounted, the

@@ -1,4 +1,4 @@
-import type { BeginAuthorizationOutcome, NearTokenGroupPatch, NearTokenGroupState, NearTokenGuardState, NearTokenImagesPatch, NearTokenImagesState, NearTokenLinkPatch, NearTokenLinkState, NearTokenModelsState, NearTokenPrivacyPatch, NearTokenPrivacyState, NearTokenStatus, NearTokenTopupInfo, NearTokenUsageRange, NearTokenUsageState, NearTokenServiceTierPatch, NearTokenServiceTierState } from '../protocol.ts';
+import type { BeginAuthorizationOutcome, NearTokenGroupPatch, NearTokenGroupState, NearTokenGuardState, NearTokenImagesPatch, NearTokenImagesState, NearTokenLinkPatch, NearTokenLinkState, NearTokenModelsState, NearTokenPrivacyPatch, NearTokenPrivacyState, NearTokenStatus, NearTokenTopupInfo, NearTokenUsageRange, NearTokenUsageState, NearTokenServiceTierPatch, NearTokenServiceTierState, SubagentCatalog, SubagentSettings } from '../protocol.ts';
 /**
  * A top-up call the Host refused, carrying its stable code so the page can tell
  * "this key is not a device key, reconnect" from "the site said no".
@@ -16,6 +16,14 @@ export declare class NearTokenTopupRefusal extends Error {
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 /** What the section calls. */
 export interface NearTokenApi {
+    /** Read the stored subagent rules beside the models and choices each one offers. */
+    subagents(): Promise<SubagentCatalog>;
+    /**
+     * Save the complete subagent rules.
+     * @param settings - the whole `subagents` value; it replaces the stored one.
+     * @returns the catalog re-read after the save.
+     */
+    saveSubagents(settings: SubagentSettings): Promise<SubagentCatalog>;
     /** Read the key state, the account card, and any authorization in progress. */
     status(): Promise<NearTokenStatus>;
     /**
