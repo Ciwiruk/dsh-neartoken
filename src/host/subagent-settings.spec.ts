@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { SubagentSettings } from '../protocol.ts'
+import type { SubagentRule, SubagentSettings } from '../protocol.ts'
 import { expandRoutes, parsePricing } from './pricing.ts'
 import { buildChildCatalog, saveChildSettings } from './subagent-settings.ts'
 
@@ -7,7 +7,7 @@ const routes = expandRoutes(parsePricing({
   data: [
     { model_name: 'gpt-a', enable_groups: ['basic', 'premium', 'legacy'], reasoning_levels: ['low'] },
     { model_name: 'gpt-b', enable_groups: ['basic'], reasoning_levels: ['medium'] },
-    { model_name: 'hidden', enable_groups: ['premium'] },
+    { model_name: 'hidden', enable_groups: ['premium'], reasoning_levels: ['medium'] },
   ],
   group_refs: { basic: '#1', premium: '#8' }, group_ratio: { premium: 0.25 },
 }))
@@ -17,6 +17,14 @@ const settings: SubagentSettings = {
     selectable: false, sameModel: 'defaults', groupRef: '#8', tier: 'fast', effort: 'high',
     groups: [], tiers: [], efforts: [],
   } },
+}
+const hiddenRule: SubagentRule = {
+  selectable: false, sameModel: 'inherit', groupRef: '#8', tier: 'default', effort: 'medium',
+  groups: [], tiers: [], efforts: ['medium'],
+}
+const legacy: SubagentSettings = {
+  ...settings,
+  models: { ...settings.models, hidden: hiddenRule, 'gpt-retired': settings.models['gpt-a']! },
 }
 const catalog = buildChildCatalog(settings, routes, ['gpt-a', 'gpt-b'], { 'gpt-a': { reasoning: ['high'] } }, {
   allowedRoutes: () => [{ provider: 'other', model: 'gpt-a' }, { provider: 'neartoken', model: 'gpt-b' }],
@@ -31,23 +39,23 @@ describe('NearToken subagent preferences', () => {
     expect(buildChildCatalog(settings, routes, [], {}, undefined).models.every(item => !item.dshAllowed)).toBe(true)
   })
 
-  it('drops retired stored keys before returning settings the editor will save back', () => {
-    const legacy = {
-      ...settings,
-      allowAgentSelection: true,
-      models: { ...settings.models, 'gpt-retired': settings.models['gpt-a']!, hidden: settings.models['gpt-a']! },
-    } as SubagentSettings
-    const refreshed = buildChildCatalog(legacy, routes, ['gpt-a'], {}, undefined)
-    expect(refreshed.settings).toEqual(settings)
+  it('retains hidden and retired rules for removal without exposing hidden choices', () => {
+    const stored = { ...legacy, allowAgentSelection: true } as SubagentSettings
+    const refreshed = buildChildCatalog(stored, routes, ['gpt-a'], {}, undefined)
+    expect(refreshed.models.map(entry => entry.model)).toEqual(['gpt-a'])
+    expect(refreshed.settings).toEqual(legacy)
     expect(refreshed.settings).not.toHaveProperty('allowAgentSelection')
-    expect(refreshed.settings.models).not.toHaveProperty('gpt-retired')
   })
 
-  it('lets an unrelated edit save after the server catalog drops a retired rule', async () => {
-    const legacy = {
-      ...settings,
-      models: { ...settings.models, 'gpt-retired': settings.models['gpt-a']! },
-    }
+  it('does not discard stored rules when the catalog is temporarily unavailable', () => {
+    const refreshed = buildChildCatalog(legacy, routes, ['gpt-a'], {}, undefined)
+    expect(refreshed.models.map(entry => entry.model)).toEqual(['gpt-a'])
+    const unavailable = buildChildCatalog(legacy, [], [], {}, undefined)
+    expect(unavailable.models).toEqual([])
+    expect(unavailable.settings).toEqual(legacy)
+  })
+
+  it('lets an unrelated edit save without deleting hidden or retired rules', async () => {
     const refreshed = buildChildCatalog(legacy, routes, ['gpt-a', 'gpt-b'], { 'gpt-a': { reasoning: ['high'] } }, undefined)
     const edited: SubagentSettings = {
       ...refreshed.settings,
@@ -62,6 +70,45 @@ describe('NearToken subagent preferences', () => {
     const update = vi.fn(async () => {})
     expect(await saveChildSettings(refreshed, edited, { update }, 'entry')).toBeUndefined()
     expect(update).toHaveBeenCalledWith('entry', { subagents: edited })
+    expect(edited.models).toEqual({
+      ...legacy.models,
+      'gpt-b': {
+        selectable: false, sameModel: 'inherit', groupRef: '#1', tier: 'default', effort: 'medium',
+        groups: ['#1'], tiers: [], efforts: ['medium'],
+      },
+    })
+    const restored = buildChildCatalog(edited, routes, [], { 'gpt-a': { reasoning: ['high'] } }, undefined)
+    expect(restored.models.find(entry => entry.model === 'hidden')?.efforts).toContain('medium')
+    expect(restored.settings.models.hidden).toEqual(hiddenRule)
+  })
+
+  it('lets an unrelated edit save against an empty catalog without deleting stored rules', async () => {
+    const unavailable = buildChildCatalog(legacy, [], [], {}, undefined)
+    const edited: SubagentSettings = { ...unavailable.settings, enabled: false }
+    const update = vi.fn(async () => {})
+    expect(await saveChildSettings(unavailable, edited, { update }, 'entry')).toBeUndefined()
+    expect(update).toHaveBeenCalledWith('entry', { subagents: { ...legacy, enabled: false } })
+  })
+
+  it('allows explicit removal of unavailable rules but rejects edits or additions to them', async () => {
+    const refreshed = buildChildCatalog(legacy, routes, ['gpt-a'], { 'gpt-a': { reasoning: ['high'] } }, undefined)
+    const models: Record<string, SubagentRule> = { ...refreshed.settings.models }
+    delete models['gpt-retired']
+    const update = vi.fn(async () => {})
+    expect(await saveChildSettings(refreshed, { ...refreshed.settings, models }, { update }, 'entry')).toBeUndefined()
+    expect(update).toHaveBeenCalledWith('entry', { subagents: { enabled: true, models } })
+
+    update.mockClear()
+    const altered = {
+      ...refreshed.settings.models,
+      'gpt-retired': { ...legacy.models['gpt-retired']!, tier: 'default' as const },
+    }
+    expect(await saveChildSettings(refreshed, { ...refreshed.settings, models: altered }, { update }, 'entry'))
+      .toHaveProperty('message')
+    const added = { ...refreshed.settings.models, ghost: settings.models['gpt-a']! }
+    expect(await saveChildSettings(refreshed, { ...refreshed.settings, models: added }, { update }, 'entry'))
+      .toHaveProperty('message')
+    expect(update).not.toHaveBeenCalled()
   })
 
   it('persists only the policy, not the transient DSH permissions or catalog', async () => {

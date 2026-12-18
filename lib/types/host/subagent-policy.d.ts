@@ -8,7 +8,10 @@
 import { type ChildOverrides, type ChildRoute, type SubagentCatalog, type SubagentSettings } from '../protocol.ts';
 /**
  * Validate an untrusted settings POST, independently of DSH's current
- * selection permission so restricted models remain editable.
+ * selection permission so restricted models remain editable. A rule for a
+ * model outside the current catalog is accepted only when it exactly matches
+ * its stored value, so unavailable or retired rules do not block unrelated
+ * edits while new or altered rules still require a current offering.
  *
  * @param catalog - the current models and their valid groups and efforts.
  * @param settings - the untrusted `subagents` value to validate.

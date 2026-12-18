@@ -126,6 +126,23 @@ describe('validateSettings', () => {
     }
   })
 
+  it('accepts only unchanged stored rules for models outside the current catalog', () => {
+    const c = catalog()
+    const retired: SubagentRule = {
+      selectable: false, sameModel: 'inherit', groupRef: '#7', tier: 'default', effort: '',
+      groups: ['#7'], tiers: [], efforts: [],
+    }
+    c.settings.models.retired = retired
+    validateSettings(c, c.settings)
+    const altered = { ...c.settings.models, retired: { ...retired, groupRef: '#8' } }
+    expect(() => validateSettings(c, { ...c.settings, models: altered })).toThrow(/Unknown/)
+    const added = { ...c.settings.models, ghost: { ...retired } }
+    expect(() => validateSettings(c, { ...c.settings, models: added })).toThrow(/Unknown/)
+    const removed = { ...c.settings.models }
+    delete removed.retired
+    expect(() => validateSettings(c, { ...c.settings, models: removed })).not.toThrow()
+  })
+
   it('validates choices against their own model, including GPT-only tier options', () => {
     const c = catalog()
     const rule: SubagentRule = {

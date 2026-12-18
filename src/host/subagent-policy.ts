@@ -6,7 +6,7 @@
  * @module
  */
 import {
-  isGptModel, isServiceTier, type ChildOverrides, type ChildRoute, type SubagentCatalog, type SubagentSettings,
+  isGptModel, isServiceTier, type ChildOverrides, type ChildRoute, type SubagentCatalog, type SubagentRule, type SubagentSettings,
 } from '../protocol.ts'
 
 type Offering = SubagentCatalog['models'][number]
@@ -26,6 +26,18 @@ function offeringFor(catalog: SubagentCatalog, model: string): Offering {
     reject(`Unknown subagent model "${model}".`)
   }
   return offering
+}
+
+function sameRule(rule: unknown, stored: SubagentRule): boolean {
+  if (!record(rule)) return false
+  const fields = ['selectable', 'sameModel', 'groupRef', 'tier', 'effort', 'groups', 'tiers', 'efforts']
+  if (Object.keys(rule).some(key => !fields.includes(key))) return false
+  const sameList = (value: unknown, expected: readonly string[]) =>
+    Array.isArray(value) && value.length === expected.length && value.every((item, index) => item === expected[index])
+  return rule.selectable === stored.selectable && rule.sameModel === stored.sameModel
+    && rule.groupRef === stored.groupRef && rule.tier === stored.tier && rule.effort === stored.effort
+    && sameList(rule.groups, stored.groups) && sameList(rule.tiers, stored.tiers)
+    && sameList(rule.efforts, stored.efforts)
 }
 
 /** Never resolve an absent ref by display name, similar badge or catalog position. */
@@ -49,7 +61,10 @@ function checkEffort(entry: Offering, effort: string): void {
 
 /**
  * Validate an untrusted settings POST, independently of DSH's current
- * selection permission so restricted models remain editable.
+ * selection permission so restricted models remain editable. A rule for a
+ * model outside the current catalog is accepted only when it exactly matches
+ * its stored value, so unavailable or retired rules do not block unrelated
+ * edits while new or altered rules still require a current offering.
  *
  * @param catalog - the current models and their valid groups and efforts.
  * @param settings - the untrusted `subagents` value to validate.
@@ -61,7 +76,14 @@ export function validateSettings(catalog: SubagentCatalog, settings: unknown): a
     reject('Invalid subagent settings.')
   }
   for (const [model, rule] of Object.entries(settings.models)) {
-    const entry = offeringFor(catalog, model)
+    const entry = catalog.models.find(candidate => candidate.model === model)
+    if (!entry) {
+      if (!Object.hasOwn(catalog.settings.models, model) || !sameRule(rule, catalog.settings.models[model]!)) {
+        offeringFor(catalog, model)
+      }
+      continue
+    }
+    offeringFor(catalog, model)
     const fields = ['selectable', 'sameModel', 'groupRef', 'tier', 'effort', 'groups', 'tiers', 'efforts']
     if (!record(rule) || typeof rule.selectable !== 'boolean' || (rule.sameModel !== 'inherit' && rule.sameModel !== 'defaults')
       || typeof rule.groupRef !== 'string' || typeof rule.tier !== 'string' || typeof rule.effort !== 'string'
