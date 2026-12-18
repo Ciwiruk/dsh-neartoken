@@ -26,11 +26,11 @@
 ## 命令
 
 ```bash
-bun install          # 依赖（link: 指向 DSH checkout）
-bun run typecheck    # tsc 两套（host / client）
-bun run test         # vitest，*.spec.ts 与源文件同目录
-bun run build        # tsc + tsdown 出 lib/
-bun run watch        # 只跑 tsdown watch
+pnpm install          # 依赖（link: 指向 DSH checkout）
+pnpm run typecheck    # tsc 两套（host / client）
+pnpm run test         # vitest，仅收集 src/**/*.spec.ts
+pnpm run build        # tsc + tsdown 出 lib/
+pnpm run watch        # 只跑 tsdown watch
 ```
 
 改完 host 代码若要生效，需要在运行 DSH 的环境里重新 `build`；client 端改动还要 DSH 侧 `pnpm run dev:web` 才会热更。
