@@ -81,7 +81,10 @@ export default [
           minify: true,
         })
         const classMap: Record<string, string> = {}
-        for (const [local, exp] of Object.entries(cssExports ?? {})) classMap[local] = exp.name
+        // lightningcss returns CSS Module exports in hash-map order. Sort them
+        // before emission so rebuilding the client does not permute tracked output.
+        const sortedExports = Object.entries(cssExports ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        for (const [local, exp] of sortedExports) classMap[local] = exp.name
         return [
           `const css = ${JSON.stringify(code.toString())};`,
           `const tagId = ${JSON.stringify(`${PLUGIN_ID}/${basename(fileId)}`)};`,
