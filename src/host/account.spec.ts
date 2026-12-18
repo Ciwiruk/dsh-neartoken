@@ -315,6 +315,7 @@ describe('status', () => {
     const { account } = accountOver([GRANT], { home })
     await account.begin()
     await tick(1_000)
+    await settleIo()
     const status = await account.status()
     expect(status.configured).toBe(true)
     expect(status.account).toEqual({
