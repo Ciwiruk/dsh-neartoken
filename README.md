@@ -114,7 +114,7 @@ DSH 没有提供 `agents` / `sessions` 服务时（例如只装了 LLM 的 profi
 配置文件里的形状：
 
 ```yaml
-- id: dsh-neartoken
+- id: ui-neartoken-provider
   config:
     subagents:
       enabled: true
@@ -222,7 +222,7 @@ node /path/to/dsh-go/sdk/plugin-kit/bin/check.mjs . --load
 `modelOverrides` 是「站点没声明清楚」时的逐条修正手段，改完重启即生效，**不需要发新版本**：
 
 ```yaml
-- id: dsh-neartoken
+- id: ui-neartoken-provider
   config:
     defaultContextWindow: 200000
     modelOverrides:
