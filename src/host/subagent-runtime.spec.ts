@@ -10,9 +10,12 @@ import { describe, expect, it } from 'vitest'
 import { symbols, type Context } from '@deepseek-ai/cordis'
 import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import type { ChildRoute, SubagentCatalog, SubagentRule } from '../protocol.ts'
+import type { GroupChoice } from './chat-select.ts'
+import { expandRoutes, parsePricing } from './pricing.ts'
 import { NearTokenSessionPreferences } from './session-preference.ts'
 import { currentChildRequest, withChildRequest } from './subagent-handoff.ts'
 import { observeSubagentActivations, recordedChildRoute, registerSubagentRuntime, unavailableChildGuard } from './subagent-runtime.ts'
+import { buildChildCatalog, resolveInheritedGroupRef } from './subagent-settings.ts'
 
 type Handler = (...args: any[]) => any
 type Handlers = Record<string, Handler>
@@ -29,6 +32,7 @@ interface HarnessOptions {
   home?: string
   maxSessions?: number
   withoutSubagents?: boolean
+  resolveInheritedGroup?: (model: string, choice: GroupChoice | undefined) => string | undefined | Promise<string | undefined>
 }
 
 function selection(provider: string, model: string, effort?: string): ModelSelection {
@@ -107,6 +111,20 @@ function makeCatalog(rules: Record<string, SubagentRule> = {}, options: CatalogO
   }
 }
 
+// Test-only fallback for the synthetic groups above. The inheritance regression
+// below uses the production catalog builder and full-route resolver.
+function resolveListedGroupRef(
+  groups: SubagentCatalog['models'][number]['groups'], choice: GroupChoice | undefined,
+): string | undefined {
+  const first = groups[0]
+  if (first === undefined) return undefined
+  if (choice?.ref !== undefined) {
+    const byRef = groups.find(group => group.ref === choice.ref)
+    if (byRef !== undefined) return byRef.ref
+  }
+  return (groups.find(group => group.name === choice?.value) ?? first).ref
+}
+
 function harness(catalog: SubagentCatalog, options: HarnessOptions = {}) {
   const handlers: Handlers = {}
   const agents = new Map<string, Agent>()
@@ -155,6 +173,8 @@ function harness(catalog: SubagentCatalog, options: HarnessOptions = {}) {
     preferences,
     tiers,
     snapshots,
+    resolveInheritedGroup: options.resolveInheritedGroup ?? ((model, choice) =>
+      resolveListedGroupRef(current.models.find(entry => entry.model === model)?.groups ?? [], choice)),
   })
   return {
     handlers, agents, sessions, preferences, tiers, snapshots, route, disposers,
@@ -619,6 +639,41 @@ describe('registerSubagentRuntime', () => {
     const first = addAgent(h.agents, childState('child-first', 'parent-2', 'gpt-a'))
     await created(h, first.agent)
     await expect(h.route('child-first', 'gpt-a')).resolves.toMatchObject({ groupRef: '#2' })
+  })
+
+  it('inherits through the production resolver and rejects a ref-less legacy parent offering', async () => {
+    const fullRoutes = expandRoutes(parsePricing({
+      data: [{ model_name: 'gpt-a', enable_groups: ['basic', 'premium', 'legacy'], reasoning_levels: ['low'] }],
+      group_refs: { basic: '#1', premium: '#8' },
+      group_ratio: { premium: 0.25 },
+    }))
+    const c = buildChildCatalog({
+      enabled: true,
+      models: { 'gpt-a': makeRule({ selectable: false, sameModel: 'inherit', groupRef: '#1' }) },
+    }, fullRoutes, ['gpt-a'], {}, {
+      allowedRoutes: () => [{ provider: 'neartoken', model: 'gpt-a' }],
+    })
+    // The editor catalog hides the ref-less legacy group, but the full catalog
+    // used for routing still contains it ahead of the inherited child's check.
+    expect(c.models[0]).toMatchObject({ model: 'gpt-a', dshAllowed: true })
+    expect(c.models[0]!.groups.map(group => group.ref)).toEqual(['#1', '#8'])
+    expect(fullRoutes.filter(route => route.model === 'gpt-a').map(route => [route.group, route.groupRef]))
+      .toEqual([['basic', '#1'], ['premium', '#8'], ['legacy', undefined]])
+
+    const h = harness(c, {
+      resolveInheritedGroup: (model, choice) => resolveInheritedGroupRef(fullRoutes, ['gpt-a'], model, choice),
+    })
+    addAgent(h.agents, rootState('parent', 'gpt-a', 'low'))
+    await h.preferences.set('parent', 'legacy')
+    const child = addAgent(h.agents, childState('child-legacy', 'parent', 'gpt-a'))
+    await expect(created(h, child.agent)).rejects.toThrow(/Select a valid billing group/)
+    expect(h.snapshots.peek('child-legacy')).toBeUndefined()
+
+    // A referenced offering named by the parent resolves to that real group.
+    await h.preferences.set('parent', 'premium', '#99')
+    const referenced = addAgent(h.agents, childState('child-referenced', 'parent', 'gpt-a'))
+    await created(h, referenced.agent)
+    await expect(h.route('child-referenced', 'gpt-a')).resolves.toMatchObject({ groupRef: '#8', effort: 'low' })
   })
 
   it('captures explicit delegation arguments by activation schema, not by tool name', async () => {

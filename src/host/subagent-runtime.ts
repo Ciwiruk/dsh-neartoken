@@ -14,7 +14,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import {
   isGptModel, isServiceTier, type ChildOverrides, type ChildRoute, type SubagentCatalog, type SubagentSettings,
 } from '../protocol.ts'
-import { resolveGroupRef } from './chat-select.ts'
+import type { GroupChoice } from './chat-select.ts'
 import { isDelegationDefinition } from './delegation-definition.ts'
 import type { NearTokenSessionPreferences } from './session-preference.ts'
 import { currentChildRequest } from './subagent-handoff.ts'
@@ -26,6 +26,8 @@ interface RuntimeDeps {
   preferences: NearTokenSessionPreferences
   tiers: NearTokenSessionPreferences
   snapshots: NearTokenSessionPreferences
+  /** Resolve over the full parent catalog, including legacy offerings without a stable ref. */
+  resolveInheritedGroup: (model: string, choice: GroupChoice | undefined) => string | undefined | Promise<string | undefined>
 }
 
 /** Preserve the inputs as well as the result: a revoked override must not become a default on resume. */
@@ -215,8 +217,7 @@ export function registerSubagentRuntime(ctx: Context, deps: RuntimeDeps) {
     }
     await Promise.all([deps.preferences.ensureLoaded(), deps.tiers.ensureLoaded()])
     const choice = deps.preferences.peekChoice(parent.id)
-    const groups = catalog.models.find(entry => entry.model === model)?.groups ?? []
-    const groupRef = resolveGroupRef(groups, choice)
+    const groupRef = await deps.resolveInheritedGroup(model, choice)
     if (!groupRef) reject(`Select a valid billing group for the parent model "${model}".`)
     const tier = deps.tiers.peek(parent.id)
     return { model, groupRef, tier: isGptModel(model) && isServiceTier(tier) ? tier : 'default', effort: selection.reasoningEffort ?? '' }

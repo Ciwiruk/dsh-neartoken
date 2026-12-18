@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SubagentRule, SubagentSettings } from '../protocol.ts'
 import { expandRoutes, parsePricing } from './pricing.ts'
-import { buildChildCatalog, saveChildSettings } from './subagent-settings.ts'
+import { buildChildCatalog, resolveInheritedGroupRef, saveChildSettings } from './subagent-settings.ts'
 
 const routes = expandRoutes(parsePricing({
   data: [
@@ -45,6 +45,29 @@ describe('NearToken subagent preferences', () => {
     expect(refreshed.models.map(entry => entry.model)).toEqual(['gpt-a'])
     expect(refreshed.settings).toEqual(legacy)
     expect(refreshed.settings).not.toHaveProperty('allowAgentSelection')
+  })
+
+  it('resolves parent inheritance over ref-less legacy offerings instead of the filtered editor catalog', () => {
+    const gptA = routes.filter(route => route.model === 'gpt-a')
+    const first = gptA[0]!
+    const basic = gptA.find(route => route.group === 'basic')!
+    const legacy = gptA.find(route => route.group === 'legacy')!
+    expect(legacy.groupRef).toBeUndefined()
+    expect(buildChildCatalog(settings, routes, ['gpt-a'], {}, undefined).models[0]!.groups.map(group => group.ref))
+      .toEqual(['#1', '#8'])
+
+    // An explicit legacy choice must not inherit a different referenced group.
+    expect(resolveInheritedGroupRef(routes, ['gpt-a'], 'gpt-a', { value: 'legacy' })).toBeUndefined()
+    // A stale choice follows ordinary routing to the first offering; its ref may be inherited.
+    expect(resolveInheritedGroupRef(routes, ['gpt-a'], 'gpt-a', { value: 'removed' })).toBe(first.groupRef)
+    expect(resolveInheritedGroupRef(routes, ['gpt-a'], 'gpt-a', { value: 'premium', ref: '#8' })).toBe('#8')
+    // If the actual first offering is ref-less, a stale choice cannot skip ahead to a later group.
+    const legacyFirst = [{ ...basic, group: 'legacy', groupRef: undefined }, basic]
+    expect(resolveInheritedGroupRef(legacyFirst, ['gpt-a'], 'gpt-a', undefined)).toBeUndefined()
+    expect(resolveInheritedGroupRef(legacyFirst, ['gpt-a'], 'gpt-a', { value: 'removed', ref: '#99' })).toBeUndefined()
+    expect(resolveInheritedGroupRef(legacyFirst, ['gpt-a'], 'gpt-a', { value: 'basic', ref: '#1' })).toBe('#1')
+    // Whitelisting hides a model from both the parent and its inheritance lookup.
+    expect(resolveInheritedGroupRef(routes, ['gpt-b'], 'gpt-a', { value: 'basic', ref: '#1' })).toBeUndefined()
   })
 
   it('does not discard stored rules when the catalog is temporarily unavailable', () => {

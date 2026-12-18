@@ -311,21 +311,6 @@ export function resolveOffering(
   return chosen && { route: chosen.item, reason: chosen.reason }
 }
 
-/**
- * Resolve a stored group choice against one model's catalog groups using the
- * exact rule regular conversations use (ref, then legacy name, then catalog
- * order). Subagent inheritance calls this so a same-model child is charged to
- * the group its parent is actually routing to.
- * @param groups - one model's groups, in catalog order.
- * @param choice - the parent conversation's stored choice, if any.
- * @returns the chosen group's stable reference.
- */
-export function resolveGroupRef(
-  groups: readonly { readonly ref: string; readonly name: string }[], choice: GroupChoice | undefined,
-): string | undefined {
-  return pickGroup(groups, group => group.name, group => group.ref, choice)?.item.ref
-}
-
 function pickGroup<T>(
   items: readonly T[], nameOf: (item: T) => string, refOf: (item: T) => string | undefined,
   choice: GroupChoice | undefined,

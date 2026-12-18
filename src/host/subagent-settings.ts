@@ -5,7 +5,7 @@
  * @module
  */
 import type { SubagentCatalog, SubagentSettings } from '../protocol.ts'
-import { ratioOf } from './chat-select.ts'
+import { ratioOf, resolveOffering, type GroupChoice } from './chat-select.ts'
 import { reasoningLevels } from './model-caps.ts'
 import type { NearTokenRoute } from './pricing.ts'
 import { validateSettings } from './subagent-policy.ts'
@@ -63,6 +63,29 @@ export function buildChildCatalog(
     models: Object.fromEntries(Object.entries(settings.models)),
   }
   return { settings: current, models: [...models.values()] }
+}
+
+/**
+ * Resolve the parent's billing group over its full chat catalog before handing
+ * a group reference to a same-model child. The editor catalog omits legacy
+ * groups without a stable reference, so resolving against it could silently
+ * bill another group. When ordinary parent routing selects such a group, the
+ * child cannot persist an equivalent route and must not start.
+ *
+ * @param chatRoutes - the full chat catalog in provider order.
+ * @param enabled - the model whitelist; empty enables every model.
+ * @param model - the parent's selected model.
+ * @param choice - the parent conversation's stored group choice, if any.
+ * @returns the selected offering's stable reference, or undefined when it has none.
+ */
+export function resolveInheritedGroupRef(
+  chatRoutes: readonly NearTokenRoute[],
+  enabled: readonly string[],
+  model: string,
+  choice: GroupChoice | undefined,
+): string | undefined {
+  const offerings = selectedRoutes(chatRoutes, enabled).filter(route => route.model === model)
+  return resolveOffering(offerings, choice)?.route.groupRef
 }
 
 /**

@@ -163,19 +163,6 @@ export declare function effortFor(variant: ChatVariant | undefined, previous: st
  */
 export declare function resolveOffering(offerings: readonly NearTokenRoute[], choice: GroupChoice | undefined): OfferingMatch | undefined;
 /**
- * Resolve a stored group choice against one model's catalog groups using the
- * exact rule regular conversations use (ref, then legacy name, then catalog
- * order). Subagent inheritance calls this so a same-model child is charged to
- * the group its parent is actually routing to.
- * @param groups - one model's groups, in catalog order.
- * @param choice - the parent conversation's stored choice, if any.
- * @returns the chosen group's stable reference.
- */
-export declare function resolveGroupRef(groups: readonly {
-    readonly ref: string;
-    readonly name: string;
-}[], choice: GroupChoice | undefined): string | undefined;
-/**
  * Render one bare model name the way both pickers show it: hyphens become
  * separators and every word is capitalized, so `claude-opus-5-c` reads
  * `Claude Opus 5 C` while `gpt-5.5` keeps the vendor's own spelling.

@@ -29,7 +29,7 @@ import { PrivacyService } from './host/privacy/service.ts'
 import type { PrivacySettings } from './host/privacy/service.ts'
 import { PRIVACY_NOTICE } from './host/privacy/notice.ts'
 import { NearTokenSessionPreferences } from './host/session-preference.ts'
-import { buildChildCatalog, saveChildSettings, type ModelSelectionPolicy } from './host/subagent-settings.ts'
+import { buildChildCatalog, resolveInheritedGroupRef, saveChildSettings, type ModelSelectionPolicy } from './host/subagent-settings.ts'
 import { observeSubagentActivations, recordedChildRoute, registerSubagentRuntime, unavailableChildGuard } from './host/subagent-runtime.ts'
 import { registerSubagentTools, renderSubagentGuidance } from './host/subagent-tools.ts'
 import { NearTokenProvider } from './host/provider-mount.ts'
@@ -1029,6 +1029,9 @@ export function apply(ctx: Context, config: Options): void {
       preferences,
       tiers,
       snapshots: childSnapshots,
+      resolveInheritedGroup: async (model, choice) => resolveInheritedGroupRef(
+        await provider.catalog(), config.enabledModels.get(), model, choice,
+      ),
     })
     resolveSubagentRoute = route
     subagentRuntimeReady = true

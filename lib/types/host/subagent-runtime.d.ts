@@ -1,6 +1,7 @@
 import { type Context } from '@deepseek-ai/cordis';
 import type { SessionId } from '@deepseek-ai/dsh-session';
 import { type ChildRoute, type SubagentCatalog, type SubagentSettings } from '../protocol.ts';
+import type { GroupChoice } from './chat-select.ts';
 import type { NearTokenSessionPreferences } from './session-preference.ts';
 interface RuntimeDeps {
     settings: () => SubagentSettings;
@@ -8,6 +9,8 @@ interface RuntimeDeps {
     preferences: NearTokenSessionPreferences;
     tiers: NearTokenSessionPreferences;
     snapshots: NearTokenSessionPreferences;
+    /** Resolve over the full parent catalog, including legacy offerings without a stable ref. */
+    resolveInheritedGroup: (model: string, choice: GroupChoice | undefined) => string | undefined | Promise<string | undefined>;
 }
 /**
  * The route a persisted child snapshot recorded, for read-only display such as

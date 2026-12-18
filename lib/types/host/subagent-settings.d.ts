@@ -5,6 +5,7 @@
  * @module
  */
 import type { SubagentCatalog, SubagentSettings } from '../protocol.ts';
+import { type GroupChoice } from './chat-select.ts';
 import type { NearTokenRoute } from './pricing.ts';
 import { type WhitelistSettings } from './whitelist.ts';
 /** Optional Host service; missing or disabled never grants explicit model selection. */
@@ -29,6 +30,20 @@ export interface ModelSelectionPolicy {
 export declare function buildChildCatalog(settings: SubagentSettings, chatRoutes: readonly NearTokenRoute[], enabled: readonly string[], overrides: Readonly<Record<string, {
     readonly reasoning?: readonly string[];
 }>>, selection: ModelSelectionPolicy | undefined): SubagentCatalog;
+/**
+ * Resolve the parent's billing group over its full chat catalog before handing
+ * a group reference to a same-model child. The editor catalog omits legacy
+ * groups without a stable reference, so resolving against it could silently
+ * bill another group. When ordinary parent routing selects such a group, the
+ * child cannot persist an equivalent route and must not start.
+ *
+ * @param chatRoutes - the full chat catalog in provider order.
+ * @param enabled - the model whitelist; empty enables every model.
+ * @param model - the parent's selected model.
+ * @param choice - the parent conversation's stored group choice, if any.
+ * @returns the selected offering's stable reference, or undefined when it has none.
+ */
+export declare function resolveInheritedGroupRef(chatRoutes: readonly NearTokenRoute[], enabled: readonly string[], model: string, choice: GroupChoice | undefined): string | undefined;
 /**
  * Validate and persist subagent rules. Validation errors are client errors;
  * persistence failures reach the normal Host error path.
