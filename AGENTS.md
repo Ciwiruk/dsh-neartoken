@@ -15,18 +15,18 @@
 
 ## 路径
 
-| 东西 | 路径 |
+| 东西 | 位置 |
 | --- | --- |
-| 本仓库 | `D:/Projects/deepseek-harness/dsh-neartoken` |
-| DSH checkout | `D:/Projects/deepseek-harness/dsh`（peer 依赖全部以 `link:` 指向它，改了 DSH 包不用重装） |
-| 站点实现 | `D:/Projects/NearToken/new-api`（New API fork，跑在 neartoken.cc） |
-| Exa 中转（站点侧） | `router/relay-router.go` 的 `/v1/exa/*`、`relay/helper/exa_request.go` 的计费单位推导 |
-| 构建产物 | `lib/`（生成物，不要手改） |
+| 本仓库 | 当前 checkout |
+| DSH 源码（仅在需要联调时） | `@deepseek-ai/*` peer 默认由 `pnpm install` 从 registry 安装（版本见 `package.json`）；需要对照 DSH 实现时再另备 DSH checkout，不要提交本机的 `link:` 覆盖 |
+| 站点实现（另仓） | New API fork，跑在 neartoken.cc |
+| Exa 中转（站点侧） | 站点仓库 `router/relay-router.go` 的 `/v1/exa/*`、`relay/helper/exa_request.go` 的计费单位推导 |
+| 构建产物 | `lib/`（生成物，提交前用 `pnpm run build` 重建，不要手改） |
 
 ## 命令
 
 ```bash
-pnpm install          # 依赖（link: 指向 DSH checkout）
+pnpm install          # 依赖（按 package.json / lockfile，从 registry 安装）
 pnpm run typecheck    # tsc 两套（host / client）
 pnpm run test         # vitest，仅收集 src/**/*.spec.ts
 pnpm run build        # tsc + tsdown 出 lib/
