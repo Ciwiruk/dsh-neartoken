@@ -76,6 +76,9 @@ export default [
         const source = await readFile(fileId)
         const { code, exports: cssExports } = transform({
           filename: fileId,
+          // Hash the path relative to this checkout, not the machine-specific
+          // absolute path, so CI and local builds emit the same class names.
+          projectRoot: import.meta.dirname,
           code: source,
           cssModules: { pattern: '[hash]_[local]' },
           minify: true,
