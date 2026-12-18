@@ -25,8 +25,8 @@ const payload = {
 }
 
 /** A minimal request: the wire writer only needs the message list and the session. */
-function request(model: string, sessionId?: string): GenerateOptions {
-  return { model, messages: [], signal: undefined, sessionId } as unknown as GenerateOptions
+function request(model: string, sessionId?: string, purpose?: string): GenerateOptions {
+  return { model, messages: [], signal: undefined, sessionId, ...purpose === undefined ? {} : { purpose } } as unknown as GenerateOptions
 }
 
 /**
@@ -61,9 +61,10 @@ function adapterOver(routes: readonly NearTokenRoute[], enabled: readonly string
  * @param adapter - the adapter to stream through.
  * @param model - the catalog id to send.
  * @param sessionId - the harness session the request claims, when it has one.
+ * @param purpose - the harness request purpose, when it has one.
  */
-async function dispatch(adapter: NearTokenAdapter, model: string, sessionId?: string): Promise<void> {
-  for await (const chunk of adapter.stream(request(model, sessionId))) void chunk
+async function dispatch(adapter: NearTokenAdapter, model: string, sessionId?: string, purpose?: string): Promise<void> {
+  for await (const chunk of adapter.stream(request(model, sessionId, purpose))) void chunk
 }
 
 afterEach(() => { sent.length = 0 })
@@ -663,6 +664,19 @@ describe('stream child routing', () => {
 
     const driftedEffort = adapterOver(routes, [], { childRoute: async () => child({ effort: 'high' }) })
     await expect(dispatch(driftedEffort, 'gpt-5.2', 'child-1')).rejects.toThrow(/reasoning effort does not match/)
+    expect(sent).toEqual([])
+  })
+
+  it.each(['compaction', 'session-title', 'auto-review'])('keeps the approved group for DSH %s calls without imposing the child effort', async purpose => {
+    const adapter = adapterOver(routes, [], { childRoute: async () => child({ effort: 'high' }) })
+    await dispatch(adapter, 'gpt-5.2', 'child-1', purpose)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]?.['x-neartoken-group']).toBe('#2')
+  })
+
+  it('does not let an unknown purpose bypass the approved child effort', async () => {
+    const adapter = adapterOver(routes, [], { childRoute: async () => child({ effort: 'high' }) })
+    await expect(dispatch(adapter, 'gpt-5.2', 'child-1', 'custom-purpose')).rejects.toThrow(/reasoning effort does not match/)
     expect(sent).toEqual([])
   })
 

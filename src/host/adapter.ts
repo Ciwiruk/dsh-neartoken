@@ -49,6 +49,12 @@ import type { PrivacyService } from './privacy/service.ts'
 import { sessionKeyOf } from './session-key.ts'
 import { selectedRoutes } from './whitelist.ts'
 
+/**
+ * DSH-owned system calls that reuse a session's model route. Their thinking
+ * behavior belongs to DSH, not to the child agent's explicit selection.
+ */
+const AUTOMATIC_SYSTEM_PURPOSES = new Set(['compaction', 'session-title', 'auto-review'])
+
 // Re-exported for callers that decode a catalog id without holding an adapter.
 export { decodeRoute } from './route-id.ts'
 
@@ -337,7 +343,8 @@ export class NearTokenAdapter extends LlmAdapter {
       }
       const declared = this.deps.modelOverride(model)?.reasoning
       const fallback = reasoningOf({ reported: route.reasoning, declared })?.defaultEffort
-      if ((options.reasoningEffort ?? '') !== child.effort && !(child.effort === '' && options.reasoningEffort === fallback)) {
+      const automaticSystemCall = typeof options.purpose === 'string' && AUTOMATIC_SYSTEM_PURPOSES.has(options.purpose)
+      if (!automaticSystemCall && (options.reasoningEffort ?? '') !== child.effort && !(child.effort === '' && options.reasoningEffort === fallback)) {
         throw new Error(`NearToken: child reasoning effort does not match the approved route for ${model}`)
       }
     }

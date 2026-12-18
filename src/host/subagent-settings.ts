@@ -56,7 +56,10 @@ export function buildChildCatalog(
     entry.groups.push({ ref: groupRef, name: route.group, ratio: ratioOf(route.description) ?? 1 })
   }
   // Drop retired stored keys before the editor can echo them back to validation.
-  const current: SubagentSettings = { enabled: settings.enabled, models: settings.models }
+  const current: SubagentSettings = {
+    enabled: settings.enabled,
+    models: Object.fromEntries(Object.entries(settings.models).filter(([model]) => models.has(model))),
+  }
   return { settings: current, models: [...models.values()] }
 }
 

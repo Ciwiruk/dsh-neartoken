@@ -32,10 +32,36 @@ describe('NearToken subagent preferences', () => {
   })
 
   it('drops retired stored keys before returning settings the editor will save back', () => {
-    const legacy = { ...settings, allowAgentSelection: true } as SubagentSettings
+    const legacy = {
+      ...settings,
+      allowAgentSelection: true,
+      models: { ...settings.models, 'gpt-retired': settings.models['gpt-a']!, hidden: settings.models['gpt-a']! },
+    } as SubagentSettings
     const refreshed = buildChildCatalog(legacy, routes, ['gpt-a'], {}, undefined)
     expect(refreshed.settings).toEqual(settings)
     expect(refreshed.settings).not.toHaveProperty('allowAgentSelection')
+    expect(refreshed.settings.models).not.toHaveProperty('gpt-retired')
+  })
+
+  it('lets an unrelated edit save after the server catalog drops a retired rule', async () => {
+    const legacy = {
+      ...settings,
+      models: { ...settings.models, 'gpt-retired': settings.models['gpt-a']! },
+    }
+    const refreshed = buildChildCatalog(legacy, routes, ['gpt-a', 'gpt-b'], { 'gpt-a': { reasoning: ['high'] } }, undefined)
+    const edited: SubagentSettings = {
+      ...refreshed.settings,
+      models: {
+        ...refreshed.settings.models,
+        'gpt-b': {
+          selectable: false, sameModel: 'inherit', groupRef: '#1', tier: 'default', effort: 'medium',
+          groups: ['#1'], tiers: [], efforts: ['medium'],
+        },
+      },
+    }
+    const update = vi.fn(async () => {})
+    expect(await saveChildSettings(refreshed, edited, { update }, 'entry')).toBeUndefined()
+    expect(update).toHaveBeenCalledWith('entry', { subagents: edited })
   })
 
   it('persists only the policy, not the transient DSH permissions or catalog', async () => {
